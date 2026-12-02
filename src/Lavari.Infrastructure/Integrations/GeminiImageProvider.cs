@@ -2,13 +2,28 @@ using System.Collections.Immutable;
 using System.Text.Json;
 using Lavari.Application.Abstractions;
 using Lavari.Domain.Errors;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Lavari.Infrastructure.Integrations;
 
-internal sealed class GeminiImageProvider(GeminiApiClient client) : IGenerativeImageProvider
+internal sealed class GeminiImageProvider : IGenerativeImageProvider
 {
     private const int MaxImageBytes = 8 * 1024 * 1024;
     private const int MaxResponseBytes = 12 * 1024 * 1024;
+    private readonly GeminiApiClient _client;
+    private readonly ILogger<GeminiImageProvider> _logger;
+
+    public GeminiImageProvider(GeminiApiClient client)
+        : this(client, NullLogger<GeminiImageProvider>.Instance)
+    {
+    }
+
+    public GeminiImageProvider(GeminiApiClient client, ILogger<GeminiImageProvider> logger)
+    {
+        _client = client;
+        _logger = logger;
+    }
 
     public async Task<GenerativeImageResponse> EditAsync(GenerativeImageRequest request, CancellationToken ct = default)
     {
@@ -37,7 +52,7 @@ internal sealed class GeminiImageProvider(GeminiApiClient client) : IGenerativeI
 
         try
         {
-            using var document = await client.GenerateAsync(request.Model, body, MaxResponseBytes, ct);
+            using var document = await _client.GenerateAsync(request.Model, body, MaxResponseBytes, ct);
             var root = document.RootElement;
             var parts = GeminiApiClient.GetCandidateParts(root);
             JsonElement image = default;
@@ -71,13 +86,29 @@ internal sealed class GeminiImageProvider(GeminiApiClient client) : IGenerativeI
                 TotalTokens = GeminiApiClient.ReadTokens(root, "totalTokenCount")
             };
         }
-        catch (InvalidOperationException)
+        catch (InvalidOperationException ex)
         {
-            throw GeminiApiClient.Failure();
+            var failure = GeminiApiClient.Failure(externalExceptionType: ex.GetType().Name);
+            LogFailure(failure, ex.GetType().Name);
+            throw failure;
         }
-        catch (FormatException)
+        catch (FormatException ex)
         {
-            throw GeminiApiClient.Failure();
+            var failure = GeminiApiClient.Failure(externalExceptionType: ex.GetType().Name);
+            LogFailure(failure, ex.GetType().Name);
+            throw failure;
+        }
+        catch (ExternalIntegrationServiceException ex)
+        {
+            LogFailure(ex, ex.GetType().Name);
+            throw;
         }
     }
+
+    private void LogFailure(ExternalIntegrationServiceException exception, string? exceptionType)
+        => ExternalServiceLogging.LogFailure(
+            _logger, "Gemini", "GenerateImage",
+            exception.FailureClassification,
+            statusCode: exception.StatusCode,
+            exceptionType: exception.ExternalExceptionType ?? exceptionType);
 }

@@ -663,6 +663,29 @@ proof of uniqueness. Warn of possible duplicates; do not silently merge
 products. Validate attribute size, type and duplicate keys, and index common
 search fields when measurements justify it.
 
+Global suppliers have a separate registered permission and maintain a name,
+address, contact details, links and notes. Contacts are free-form so multiple
+people and their details can be recorded. Supplier links are validated HTTP(S)
+URLs without embedded credentials. Catalog products may reference one supplier
+by foreign key; existing supplier names and URLs remain independent source
+details and are not overwritten. When a product is created or an unlinked
+product's source URL changes by a user with supplier Read permission, compare
+its source URL to active supplier links:
+HTTP(S) hosts match case-insensitively with an optional `www.` prefix, and
+the product path must equal or be below the supplier link's path. Default
+HTTP/HTTPS ports may match; other ports must match exactly. Ignore query strings
+and fragments. Link only when exactly one supplier matches; leave ambiguous or
+invalid URLs unlinked. Existing unlinked products can be found using the same
+matching rule and explicitly linked after review; no existing association is
+automatically replaced. These comparisons do not fetch external websites.
+Associating or
+removing an association requires supplier Read and product catalog Alter,
+checks the product concurrency token, and audits the product update. Supplier
+deletion retains product references; restoring the supplier makes its links
+visible again. Listing supplier products requires Read on both modules.
+Supplier CRUD and history follow the normal permission, auditing and soft
+deletion rules. Existing roles do not automatically receive the new grant.
+
 A job line item references a product/variant where available and stores a
 job-specific snapshot of source, description, selected identifying attributes,
 requirements, quantity, unit, cost, RRP, client price, currency and notes.
@@ -964,6 +987,29 @@ those versions have not changed since review, and retain the exact approved
 PDF and associated generated Word output. Fail with a conflict and require a
 new review if they changed.
 
+For item-based quotes, the generator initially selects unquoted items and
+items changed since their most recently issued quote, except those explicitly
+marked not to quote. The exclusion is editable on the item list and in the
+generator, under the job lease and the applicable line-item and quote grants.
+Issuance links each source item to the document using foreign keys and records
+the source item version, atomically with document issuance and audit history.
+Reject missing, cross-job, duplicate, excluded or stale quote sources. An
+unchanged already-quoted item is not eligible again. The same item may be
+linked to multiple issued documents without overwriting earlier snapshots.
+Invoice links retain the document's item snapshots, including when converted
+from an older quote. Drafts and draft downloads do not mark items quoted or
+invoiced. Invoice payment is a separate audited record rather than a mutation
+of an issued snapshot; an item is invoice-complete when it has at least one
+issued invoice and all of its linked issued invoices are marked paid. Show
+financial item status and history only with the relevant current grants.
+Validate quote source eligibility when saving a draft, generating a draft
+preview and issuing it; stale or excluded items require review. The schema
+migration backfills links for existing issued documents only where the source
+item belongs to the same job, with a named migration actor and audit entries.
+An absent or inconsistent historical source version is treated as needing
+requote review. The lifecycle migrations cannot be reversed by dropping their
+tables; use a migration-aware recovery plan that preserves their history.
+
 Track procurement against each job line item, including supplier, order
 reference, status, quantities, expected/actual dates, shipping and delivery,
 installation notes and payment installments. Keep payment records and
@@ -972,6 +1018,16 @@ deliveries and payments. User-confirmed state changes and receipt links are
 audited. Define the firm's exact statuses and financial reconciliation rules
 before implementing automation. Do not place orders, send emails or process
 payments automatically without a separate approved feature.
+
+An item can independently be marked procured and unavailable, including when
+availability changes after procurement. Record optional procurement notes and
+estimated arrival as a calendar date, and require a reason when unavailable.
+These are item-level indicators, not a replacement for partial-order records.
+Read them only with job, line-item and procurement Read; updates require
+procurement Alter and the job edit lease. Store their history separately so
+line-item history only includes procurement details for users with procurement
+Read. Check the indicator's concurrency token and commit updates and audit
+entries atomically while the lease remains valid.
 
 ### Word templates
 
@@ -1073,8 +1129,9 @@ be global or explicitly associated with clients and jobs; a job association
 also supports finding the image through its client. Allow authorized users to
 link an image to multiple applicable records without duplicating its bytes.
 An image is not automatically a product. Mood boards can select authorized
-library images or upload an image directly; a direct board upload does not
-silently publish it to the global library or create a catalog product.
+full-size library image assets or upload an image directly; thumbnails are
+preview-only and are never selectable mood-board assets. A direct board upload
+does not silently publish it to the global library or create a catalog product.
 
 Use stable image and immutable file-version IDs with metadata including
 dimensions, format, source, uploader, timestamps, optional description,
@@ -1098,18 +1155,17 @@ Linux architecture, review bundled licenses and security updates, and test
 the actual container image. No paid processing service is required.
 
 For all persisted standalone image assets, including library uploads,
-product and mood-board images, branding and receipt photos, first apply image
-orientation and then fit within a 1920-by-1080-pixel landscape box or a
-1080-by-1920-pixel portrait box. Preserve aspect ratio, do not crop or upscale,
-and ensure rounding never exceeds either bound. Store only the processed
-image, not an oversized original; generate smaller aspect-preserving
-thumbnails from that stored version. A square image fits within 1080 by 1080.
-For example, 4000 by 3000 becomes 1440 by 1080, and 3000 by 4000 becomes
-1080 by 1440. A 640-by-480 image remains 640 by 480.
-Temporary upload/quarantine data is not a retained image asset and must be
-restricted and removed after processing or failure. Existing issued documents
-and their embedded images remain immutable; this limit governs image assets,
-not rewriting already issued PDF or Word files.
+product and mood-board images, branding and receipt photos, first apply EXIF
+image orientation, validate dimensions and decoded-pixel limits, and strip
+unnecessary metadata (such as location tags) while retaining the full-size
+oriented image. Alongside the full-size image, generate a cleanly downsized,
+aspect-preserving thumbnail (max 720px on the longest side, without cropping
+or upscaling) using progressive linear-light cubic resampling so previews
+remain sharp across standard and high-DPI displays. Preserve transparency
+where supported (JPEG thumbnails for JPEG sources; WebP thumbnails for PNG
+and WebP sources). Temporary upload/quarantine data is not a retained image
+asset and must be restricted and removed after processing or failure.
+Existing issued documents and their embedded images remain immutable.
 
 Validate actual file content and supported static formats, byte size,
 dimensions and decoded-pixel limits before full processing; reject malformed,
@@ -1170,13 +1226,16 @@ test restoration.
 
 The browser companion operates only on a user-initiated capture of rendered
 content from the active supplier tab, including the supplier's signed-in view.
-Capture a bounded sanitized HTML fragment from rendered DOM; exclude hidden
-content, scripts, styles, forms, controls, field values and unrelated browser
-storage. Strip all attributes except safe image `src` and `alt` references.
-Request only necessary browser permissions, show which data will be captured
-and sent, and require confirmation. Do not collect or transmit cookies,
-credentials, authorization headers, browser storage, hidden account
-information or unrelated page content. Avoid
+Opening the companion on a supplier tab automatically captures a bounded,
+sanitized HTML fragment from rendered DOM; exclude hidden content, scripts,
+styles, forms, controls, field values and unrelated browser storage. Strip all
+attributes except safe image `src` and `alt` references. Do not show the raw
+captured HTML in an editable field. Request only necessary browser permissions
+and show the sanitized source URL and capture status. Provide distinct actions
+to create a local suggestion or send the capture to the configured LLM; the
+chosen action explicitly authorizes that destination. Do not collect or transmit cookies, credentials,
+authorization headers, browser storage, hidden account information or
+unrelated page content. Avoid
 server-side login, session impersonation, bypassing access controls or
 unrestricted URL fetching. The authenticated supplier-capture flow may make
 one user-initiated GET to the entered product URL only when it is a public
@@ -1185,9 +1244,10 @@ use a proxy, or follow redirects. Resolve and pin the destination address at
 connection time, rejecting private, loopback, link-local, reserved and
 otherwise non-public addresses. Bound the request to 12 seconds and 1 MB of
 HTML, extract at most 16,000 characters of text and image references, and
-never fetch linked resources. Require user confirmation before retrieval and
-separate provider consent before sending content to an LLM. Support manual
-text entry if the site blocks access or requires a logged-in session. Respect
+never fetch linked resources. Perform a direct fetch only after the user
+chooses the processing action. The explicit send-to-LLM action is the
+provider-consent choice; do not require a separate consent checkbox. Support
+manual product entry if the site blocks access or requires a logged-in session. Respect
 supplier terms, access restrictions, copyright and privacy. Treat captured
 HTML and links as untrusted; sanitize content and validate links.
 
@@ -1200,23 +1260,54 @@ is authoritative without review. If capture or model extraction fails, keep
 manual entry available and report an actionable error.
 
 Gemini supplier extraction always requests the standard product fields
-supported by the catalog, including name, description, explicitly stated RRP
+supported by the catalog, including name, description, active displayed price
 and currency, SKU, identifiers, product attributes and image references. The
-user's optional prompt supplements those fields and populates a separate
-collection of custom fields, such as a selected size or finish, only when
-supported by the captured page. Every attribute carries a stable key, display
-label, string value, type (`text`, `number`, `url` or ISO date) and optional
-unit. Keep these values in the versioned JSON-backed attribute collections;
-review them in editable typed inputs and preserve them when adding a line item.
+user's optional prompt supplements those fields. Always extract every visibly
+selected variant option into a separate custom-field entry, regardless of the
+user prompt; include additional requested fields only when supported by the
+captured page. Pass the selected job currency as a hint so a currency symbol
+such as `$` can be interpreted when the page does not state an ISO code. The
+hint must not override explicit page currency or establish a price by itself.
+Present product attributes and identifiers separately from selected options
+and custom fields in the browser companion. Every attribute carries a stable
+key, display label, string value, type (`text`, `number`, `url` or ISO date)
+and optional unit. Keep these values in the versioned JSON-backed attribute
+collections; review them in editable typed inputs and preserve them when
+adding a line item. The browser companion must show a visible summary of
+captured attributes and custom fields and provide a modal editor for them. On
+the job, each line item
+must have a Manage action that opens a modal with its editable fields, including
+the deserialized typed attribute collection. Store SKU as a dedicated line-item
+property, not as a selected attribute; migrate or map legacy SKU attributes
+without losing their values. Editing requires the job's active exclusive lease
+and the job-line-item Alter grant; otherwise show the same details read-only.
+
+The browser companion excludes arbitrary form values, hidden fields, sensitive
+forms (such as login, account or payment forms) and credentials. As a narrow
+exception, it may capture visible non-control product content (such as pricing)
+inside product forms and the visible label and selected display text of product
+variant controls (including ARIA-labelled or custom-enhanced selects such as
+size, material, frame, colour or finish), ignoring unselected placeholders, so
+the user can review those selections. It must not read free-text inputs or
+transmit browser cookies, credentials or sessions.
 
 For local supplier drafts, acceptance must create the editable global product
 and transition the draft to Approved atomically, guarded by the draft's
 concurrency token and the user's Supplier Capture and Product Catalog grants.
-Retain supplier-provided image URLs as inert source references only unless a
-user explicitly imports an image through the shared image pipeline after
-rights review; do not fetch or render these untrusted image URLs. Adding an accepted
-catalog product to a job is a separate, authorized job-line-item operation
-under the job's exclusive edit lease, preserving job-specific values.
+When the reviewed product includes supplier image URLs, acceptance also
+requires Image Library Alter and enqueues durable background work in the task
+processor to validate and SSRF-safely fetch the images (public HTTP(S) default
+ports, pinned public DNS, no redirects or credentials). Process each image
+through the shared image pipeline, store the full-size asset and its separate
+thumbnail in the private Media Library, and associate it with the product.
+Preserve provenance; processing is idempotent and retryable. When a line item
+is later added, reuse an already imported product image and link it to the line
+item; any remaining reviewed supplier image URLs can still be imported there.
+Execute background work under a named least-privilege service principal,
+rechecking both the initiating user's and service principal's current
+permissions before importing. Adding an accepted catalog product to a job is a
+separate, authorized job-line-item operation under the job's exclusive edit
+lease, preserving job-specific values.
 
 The LLM is optional behind a provider-neutral interface; no model, paid
 account or provider is assumed. Send only the minimum user-approved,
@@ -1501,9 +1592,13 @@ External systems use adapters behind application-owned interfaces. Define
 authentication, timeouts, retry/idempotency, data mapping, auditing and
 observability for each integration before enabling it. Keep provider failure
 diagnostics to bounded status/classification metadata; never log credentials
-or submitted supplier content. Never assume a remote operation participates
-in the local database transaction; use an outbox or another explicit
-consistency mechanism when needed.
+or submitted supplier content. Failure events should identify the service,
+operation, bounded failure classification, HTTP status or exception type when
+available, and trace/correlation reference. Do not log full URLs, request or
+response bodies, prompts, or raw exception messages from external systems.
+Never assume a remote operation participates in the local database
+transaction; use an outbox or another explicit consistency mechanism when
+needed.
 
 ## Validation and delivery
 
@@ -1552,9 +1647,10 @@ Minimum acceptance coverage:
    conversion, concurrent numbering and immutability of issued documents.
    Validate representative sanitized Word templates, repeated image/line
    sections, split placeholders, missing data and quote/invoice output.
-10. Test supplier capture consent, logged-in sessions without credential
-    collection, malicious page/model output, permission revocation and
-    user review; measure and bound LLM usage. Cover manual fallback.
+10. Test automatic active-tab capture, logged-in sessions without credential
+    collection, explicit local-vs-LLM processing actions, malicious page/model
+    output, permission revocation and field review; measure and bound LLM
+    usage. Cover manual fallback.
 11. Test camera/upload fallback, authorization, file validation, partial
     failures and backup restoration. Test Gmail OAuth state, read-only
     scopes, label membership, account isolation, revocation and resync.

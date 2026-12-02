@@ -11,9 +11,12 @@ public static class ImageResizePolicy
     public const int PortraitMaxWidth = 1080;
     public const int PortraitMaxHeight = 1920;
     public const int SquareMaxSide = 1080;
-    public const int DefaultThumbnailMaxSide = 360;
+    public const int DefaultThumbnailMaxSide = 720;
     public const int MaxInputDimension = 20_000;
     public const long MaxDecodedPixels = 100_000_000L;
+
+    public static void ValidateDimensions(int width, int height)
+        => ValidateInputDimensions(width, height);
 
     public static ImageDimensions CalculateMax1080pSize(int width, int height)
     {
@@ -72,12 +75,12 @@ public static class ImageResizePolicy
         if (widthConstrained <= heightConstrained)
         {
             targetW = maxWidth;
-            targetH = (int)Math.Max(1L, ((long)height * maxWidth) / width);
+            targetH = (int)Math.Max(1L, (long)Math.Round((double)height * maxWidth / width, MidpointRounding.AwayFromZero));
         }
         else
         {
             targetH = maxHeight;
-            targetW = (int)Math.Max(1L, ((long)width * maxHeight) / height);
+            targetW = (int)Math.Max(1L, (long)Math.Round((double)width * maxHeight / height, MidpointRounding.AwayFromZero));
         }
 
         targetW = Math.Clamp(targetW, 1, maxWidth);

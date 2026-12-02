@@ -14,6 +14,7 @@ using Lavari.Domain.Time;
 using Lavari.Infrastructure.Integrations;
 using Lavari.Infrastructure.Persistence;
 using Lavari.Infrastructure.Persistence.Entities;
+using Lavari.Infrastructure.Scheduling;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.DependencyInjection;
@@ -284,6 +285,7 @@ public sealed partial class IntegrationService : IIntegrationService
     private readonly ICurrentActorContextScope _actorScope;
     private readonly IServiceProvider _services;
     private readonly TimeProvider _timeProvider;
+    private readonly IBackgroundJobScheduler _scheduler;
     private readonly ILogger<IntegrationService> _logger;
 
     public IntegrationService(
@@ -298,6 +300,7 @@ public sealed partial class IntegrationService : IIntegrationService
         ICurrentActorContextScope actorScope,
         IServiceProvider services,
         TimeProvider timeProvider,
+        IBackgroundJobScheduler scheduler,
         ILogger<IntegrationService> logger)
     {
         _db = db;
@@ -311,6 +314,7 @@ public sealed partial class IntegrationService : IIntegrationService
         _actorScope = actorScope;
         _services = services;
         _timeProvider = timeProvider;
+        _scheduler = scheduler;
         _logger = logger;
     }
 
@@ -345,6 +349,9 @@ public sealed partial class IntegrationService : IIntegrationService
     public async Task<LlmExtractionDraftDto> ExtractSupplierPageDraftAsync(SupplierCaptureRequest request, CancellationToken ct = default)
     {
         _permissions.Require(ModuleKeys.SupplierCapture, AccessLevel.Alter);
+        var currencyHint = string.IsNullOrWhiteSpace(request.CurrencyHint)
+            ? null
+            : MoneyCents.NormalizeAndValidateCurrency(request.CurrencyHint);
 
         if (!request.UserConfirmedConsent)
         {
@@ -407,7 +414,7 @@ public sealed partial class IntegrationService : IIntegrationService
             throw new ValidationServiceException("Supplier page text must be at most 16,000 characters.");
         }
 
-        var sanitized = SanitizeContent(pageText);
+        var sanitized = SanitizeContent(pageText, uri);
         if (string.IsNullOrWhiteSpace(sanitized))
         {
             var fetcher = _services.GetRequiredService<ISupplierPageFetcher>();
@@ -426,15 +433,17 @@ public sealed partial class IntegrationService : IIntegrationService
         }
 
         var lines = sanitized.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var candidateTitle = lines.FirstOrDefault() ?? uri.Host;
+        var candidateTitle = lines.FirstOrDefault(line => !line.StartsWith("Images:", StringComparison.Ordinal)) ?? uri.Host;
         var priceMatch = PriceRegex().Match(sanitized);
         long? candidateRrpCents = null;
         if (priceMatch.Success &&
             decimal.TryParse(priceMatch.Groups[1].Value.Replace(",", string.Empty), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var dec) &&
             dec <= MoneyCents.MaxSafeJsInteger / 100m)
         {
-            candidateRrpCents = MoneyCents.FromExactDecimalInput(dec, "AUD").Cents;
+            candidateRrpCents = MoneyCents.FromExactDecimalInput(dec, currencyHint ?? "AUD").Cents;
         }
+
+        var imageUrls = ExtractLocalImageUrls(pageText, sanitized, uri);
 
         var extractedPayload = JsonSerializer.Serialize(new
         {
@@ -442,7 +451,8 @@ public sealed partial class IntegrationService : IIntegrationService
             supplierName = uri.Host.Replace("www.", string.Empty, StringComparison.OrdinalIgnoreCase),
             supplierUrl = uri.ToString(),
             candidateRrpCents,
-            currency = "AUD",
+            currency = currencyHint ?? "AUD",
+            imageUrls,
             requiresUserReview = true,
             note = "Generated a local heuristic draft for manual review; no AI model was used."
         });
@@ -471,10 +481,8 @@ public sealed partial class IntegrationService : IIntegrationService
         string selectedText,
         CancellationToken ct)
     {
-        var prompt = string.IsNullOrWhiteSpace(request.Prompt)
-            ? "Extract the product name, concise description, explicitly stated price and currency, attributes, identifiers, and image URLs."
-            : request.Prompt.Trim();
-        if (prompt.Length > 4000)
+        var additionalPrompt = string.IsNullOrWhiteSpace(request.Prompt) ? null : request.Prompt.Trim();
+        if (additionalPrompt?.Length > 4000)
         {
             throw new ValidationServiceException("The extraction prompt must be at most 4,000 characters.");
         }
@@ -489,7 +497,8 @@ public sealed partial class IntegrationService : IIntegrationService
         {
             sourceUrl = sourceUri.ToString(),
             selectedText,
-            prompt,
+            defaultPrompt = SupplierPageTextExtractor.DefaultExtractionPrompt,
+            prompt = additionalPrompt,
             clientId,
             jobId = request.JobId,
             model = _options.Gemini.Model
@@ -512,6 +521,12 @@ public sealed partial class IntegrationService : IIntegrationService
             ProviderConsentGrantedAtUtc = _timeProvider.GetUtcNow()
         };
 
+        using var loggingScope = _logger.BeginScope(new Dictionary<string, object?>
+        {
+            ["CorrelationId"] = correlationId,
+            ["DraftId"] = draft.Id
+        });
+
         try
         {
             _db.LlmExtractionDrafts.Add(draft);
@@ -524,7 +539,8 @@ public sealed partial class IntegrationService : IIntegrationService
                 var extractor = new SupplierPageTextExtractor(provider);
                 try
                 {
-                    (suggestion, usage) = await extractor.ExtractAsync(_options.Gemini.Model, sourceUri, selectedText, prompt, ct);
+                    (suggestion, usage) = await extractor.ExtractAsync(
+                        _options.Gemini.Model, sourceUri, selectedText, additionalPrompt, request.CurrencyHint, ct);
                 }
                 catch (ExternalIntegrationServiceException ex)
                 {
@@ -660,8 +676,16 @@ public sealed partial class IntegrationService : IIntegrationService
         AcceptSupplierDraftRequest request,
         CancellationToken ct = default)
     {
+        var productRequest = request.Product
+            ?? throw new ValidationServiceException("Supplier product details are required.");
+        var sourceImageUrls = productRequest.SourceImageUrls
+            ?? throw new ValidationServiceException("Supplier image references must be provided as a list.");
         _permissions.Require(ModuleKeys.SupplierCapture, AccessLevel.Alter);
         _permissions.Require(ModuleKeys.ProductCatalog, AccessLevel.Alter);
+        if (sourceImageUrls.Count > 0)
+        {
+            _permissions.Require(ModuleKeys.ImageLibrary, AccessLevel.Alter);
+        }
 
         var draft = await _db.LlmExtractionDrafts.FirstOrDefaultAsync(d => d.Id == draftId, ct)
             ?? throw new NotFoundServiceException("Supplier draft not found.");
@@ -684,20 +708,61 @@ public sealed partial class IntegrationService : IIntegrationService
         }
 
         await using var transaction = await _db.Database.BeginTransactionAsync(ct);
-        var product = await _products.CreateProductAsync(request.Product, ct);
+        var product = await _products.CreateProductAsync(productRequest, ct);
         draft.Status = "Approved";
         draft.AcceptedProductId = product.Id;
+        SupplierProductImageImportWorkEntity? imageImportWork = null;
+        if (sourceImageUrls.Count > 0)
+        {
+            var actorId = _actor.ActorId ?? throw new UnauthorizedServiceException();
+            imageImportWork = new SupplierProductImageImportWorkEntity
+            {
+                Id = _ids.NewId(),
+                ProductId = product.Id,
+                InitiatingUserId = actorId,
+                CorrelationId = string.IsNullOrWhiteSpace(_actor.CorrelationId)
+                    ? _ids.NewId().ToString("N")
+                    : _actor.CorrelationId,
+                ProductTitle = product.Name.Length <= 500 ? product.Name : product.Name[..500],
+                SourceImageUrlsJson = JsonSerializer.Serialize(sourceImageUrls),
+                ImportedResultsJson = "[]",
+                State = "Queued",
+                AttemptCount = 0,
+                MaxAttempts = 10,
+                NextAttemptAtUtc = _timeProvider.GetUtcNow()
+            };
+            _db.SupplierProductImageImportWork.Add(imageImportWork);
+        }
         await _db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
+        if (imageImportWork is not null)
+        {
+            try
+            {
+                await _scheduler.EnqueueImmediateAsync(
+                    ScheduledJobNames.ProcessSupplierProductImages,
+                    new ProcessSupplierProductImagesJobPayload(imageImportWork.Id),
+                    $"Import {sourceImageUrls.Count} supplier image(s) for product '{product.Name}'",
+                    ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "Committed supplier image import work {WorkId} for product {ProductId}, but immediate background scheduling was unavailable; periodic sweep will process it.",
+                    imageImportWork.Id,
+                    product.Id);
+            }
+        }
         return MapDraft(draft);
     }
 
-    private static string SanitizeContent(string? raw)
+    private static string SanitizeContent(string? raw, Uri? baseUri = null)
     {
         if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
         try
         {
-            return PublicSupplierPageFetcher.ExtractProductText(raw);
+            return PublicSupplierPageFetcher.ExtractProductText(raw, baseUri);
         }
         catch (RegexMatchTimeoutException)
         {
@@ -705,6 +770,40 @@ public sealed partial class IntegrationService : IIntegrationService
                 "The supplier page text could not be parsed.",
                 possibleCause: "Paste plain product details instead of the full page markup.");
         }
+    }
+
+    private static string[] ExtractLocalImageUrls(string rawPageText, string sanitizedText, Uri sourceUri)
+    {
+        var urls = new List<string>();
+        if (!string.IsNullOrWhiteSpace(rawPageText))
+        {
+            try
+            {
+                urls.AddRange(PublicSupplierPageFetcher.ExtractImageUrls(rawPageText, sourceUri));
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                // Ignore image regex timeout on untrusted input; text extraction already validated it.
+            }
+        }
+
+        foreach (var line in sanitizedText.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (!line.StartsWith("Images:", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            foreach (var token in line["Images:".Length..].Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (PublicSupplierPageFetcher.IsSafePublicImageUrl(token))
+                {
+                    urls.Add(token);
+                }
+            }
+        }
+
+        return urls.Distinct(StringComparer.Ordinal).Take(10).ToArray();
     }
 
     private static LlmExtractionDraftDto MapDraft(LlmExtractionDraftEntity d) => new()

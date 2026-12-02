@@ -135,8 +135,18 @@ public sealed class ExternalIntegrationServiceException : ServiceException
         string errorCode = ErrorCodes.ExternalIntegrationUnavailable,
         string possibleCause = "Check the integration configuration or try again later.",
         string? technicalDetails = null,
-        Exception? innerException = null)
+        Exception? innerException = null,
+        int? statusCode = null,
+        string? failureClassification = null,
+        string? externalExceptionType = null)
         : base(errorCode, userMessage, possibleCause, 502, technicalDetails: technicalDetails, innerException: innerException)
     {
+        StatusCode = statusCode;
+        FailureClassification = failureClassification ?? "external_failure";
+        ExternalExceptionType = externalExceptionType;
     }
+
+    public int? StatusCode { get; }
+    public string FailureClassification { get; }
+    public string? ExternalExceptionType { get; }
 }

@@ -3,11 +3,18 @@ using Lavari.Application.Abstractions;
 using Lavari.Application.Security;
 using Lavari.Contracts.Business;
 using Lavari.Domain.Security;
+using Lavari.Infrastructure.Caching;
+using Lavari.Infrastructure.Integrations;
+using Lavari.Infrastructure.Locking;
 using Lavari.Infrastructure.Persistence;
 using Lavari.Infrastructure.Persistence.Entities;
+using Lavari.Infrastructure.Scheduling;
+using Lavari.Infrastructure.Security;
 using Lavari.Infrastructure.Services;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace Lavari.Benchmarks;
@@ -40,8 +47,21 @@ public class SupplierCaptureBenchmarks
         var job = new JobEntity { Id = Guid.NewGuid(), ClientId = client.Id, Client = client, JobGroupId = group.Id, JobGroup = group, Name = "Synthetic job" };
         _db.AddRange(client, group, job);
         _db.SaveChangesAsync().GetAwaiter().GetResult();
-        _service = new IntegrationService(_db, actor, new PermissionEvaluator(actor),
-            Options.Create(new LavariIntegrationsOptions()), ids);
+        var permissions = new PermissionEvaluator(actor);
+        var notifier = new NullRealtimeNotifier();
+        var editLocks = new EditLockService(_db, actor, permissions, time, ids, notifier);
+        var cache = new AppCacheService(Options.Create(new AppCacheOptions()), time);
+        var scheduler = new NullBackgroundJobScheduler(time);
+        var products = new ProductAndLineItemService(
+            _db, actor, permissions, editLocks, cache, time, ids, scheduler,
+            NullLogger<ProductAndLineItemService>.Instance);
+        var aiAuthorization = new SupplierAiAuthorization(_db, new AuthService(_db, new Pbkdf2PasswordHasher()));
+        var spendReservations = new SupplierAiSpendReservations(
+            _db, actor, permissions, aiAuthorization, time, ids);
+        _service = new IntegrationService(
+            _db, actor, permissions, Options.Create(new LavariIntegrationsOptions()), ids,
+            products, aiAuthorization, spendReservations, new BenchmarkActorScope(),
+            new ServiceCollection().BuildServiceProvider(), time, scheduler, NullLogger<IntegrationService>.Instance);
         _request = new SupplierCaptureRequest
         {
             ClientId = client.Id,
@@ -80,5 +100,16 @@ public class SupplierCaptureBenchmarks
                 [ModuleKeys.Clients] = AccessLevel.Read,
                 [ModuleKeys.Jobs] = AccessLevel.Read
             };
+    }
+
+    private sealed class BenchmarkActorScope : ICurrentActorContextScope
+    {
+        public IDisposable Use(ICurrentActorContext context) => EmptyScope.Instance;
+
+        private sealed class EmptyScope : IDisposable
+        {
+            public static EmptyScope Instance { get; } = new();
+            public void Dispose() { }
+        }
     }
 }

@@ -10,12 +10,32 @@ using Lavari.Infrastructure;
 using Lavari.Infrastructure.Integrations;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Xunit;
 
 namespace Lavari.IntegrationTests;
 
 public sealed class GeminiProviderTests
 {
+    private sealed class CapturingLogger<T> : ILogger<T>
+    {
+        public List<string> Messages { get; } = [];
+        public List<LogLevel> Levels { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            Levels.Add(logLevel);
+            Messages.Add(formatter(state, exception));
+        }
+    }
+
     [Theory]
     [InlineData(false, "key")]
     [InlineData(true, null)]
@@ -166,6 +186,28 @@ public sealed class GeminiProviderTests
     }
 
     [Fact]
+    public async Task Provider_LogsFailureClassificationWithoutProviderBodyOrCredential()
+    {
+        var logger = new CapturingLogger<GeminiTextProvider>();
+        using var client = new GeminiApiClient("test-key", new StubHandler(_ =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+            {
+                Content = new StringContent("sensitive provider details")
+            })));
+
+        await Assert.ThrowsAsync<ExternalIntegrationServiceException>(() =>
+            new GeminiTextProvider(client, logger).GenerateAsync(Request()));
+
+        var log = Assert.Single(logger.Messages);
+        Assert.Equal(LogLevel.Error, Assert.Single(logger.Levels));
+        Assert.Contains("Service=Gemini", log);
+        Assert.Contains("Operation=GenerateText", log);
+        Assert.Contains("StatusCode=429", log);
+        Assert.DoesNotContain("sensitive provider details", log);
+        Assert.DoesNotContain("test-key", log);
+    }
+
+    [Fact]
     public async Task Provider_ReportsSafeCandidateFinishReason()
     {
         using var client = new GeminiApiClient("test-key", new StubHandler(_ =>
@@ -215,21 +257,48 @@ public sealed class GeminiProviderTests
     [Fact]
     public async Task Extractor_ReturnsReviewedSuggestionsWithoutGuessingCurrency()
     {
-        var fake = new FakeProvider("""{"name":"Chair","description":null,"candidateRrpCents":12500,"currency":"AUD","sku":"A-12","attributes":[{"key":"finish","label":"Finish","value":"Black","valueType":"text","unit":null},{"key":"height","label":"Height","value":"760","valueType":"number","unit":"mm"}],"identifiers":[{"key":"material","label":"Material","value":"Timber","valueType":"text","unit":null}],"customFields":[{"key":"selectedsize","label":"Selected size","value":"500x760","valueType":"text","unit":null}],"imageUrls":["https://images.example.test/chair.png"]}""");
+        var fake = new FakeProvider("""{"name":"Chair","description":null,"candidateRrpCents":12500,"currency":"AUD","sku":"A-12","attributes":[{"key":"finish","label":"Finish","value":"Black","valueType":"text","unit":null},{"key":"height","label":"Height","value":"760","valueType":"number","unit":"mm"}],"identifiers":[{"key":"material","label":"Material","value":"Timber","valueType":"text","unit":null}],"customFields":[{"key":"selectedsize","label":"Selected size","value":"500x760","valueType":"text","unit":null},{"key":"variant","label":"Variant","value":"large","valueType":"text","unit":null}],"imageUrls":["https://images.example.test/chair.png"]}""");
         var result = await new SupplierPageTextExtractor(fake).ExtractAsync(
             "model", new Uri("https://supplier.example/chair?variant=large&session_token=private"),
-            "Chair $125 AUD https://images.example.test/chair.png", "Find finish and size");
+            "Chair $125 AUD https://images.example.test/chair.png", "Find finish and size", "AUD");
         Assert.Equal(12500, result.Suggestion.CandidateRrpCents);
         Assert.Equal("Black", result.Suggestion.Attributes[0].Value);
         Assert.Equal(ProductAttributeValueTypes.Number, result.Suggestion.Attributes[1].ValueType);
         Assert.Equal("A-12", result.Suggestion.Sku);
         Assert.Equal("Timber", result.Suggestion.Identifiers[0].Value);
         Assert.Equal("500x760", result.Suggestion.CustomFields[0].Value);
+        Assert.DoesNotContain(result.Suggestion.CustomFields, field => field.Key == "variant");
         Assert.Equal("https://images.example.test/chair.png", result.Suggestion.ImageUrls[0]);
         Assert.Contains("untrusted", fake.Request!.SystemInstruction);
+        Assert.Contains("active displayed price", fake.Request.SystemInstruction);
+        Assert.Contains("every visibly selected product option", fake.Request.SystemInstruction);
+        Assert.Contains("customFields as a separate entry", fake.Request.SystemInstruction);
+        Assert.Contains("opaque navigation identifiers", fake.Request.SystemInstruction);
+        Assert.Contains("interface icons", fake.Request.SystemInstruction);
         Assert.Contains("Chair $125 AUD", fake.Request.Input);
         Assert.Contains("variant=large", fake.Request.Input);
+        Assert.Contains("\"currencyHint\":\"AUD\"", fake.Request.Input);
+        Assert.Contains("\"defaultRequest\":\"Extract the active displayed price", fake.Request.Input);
+        Assert.Contains("\"userRequest\":\"Find finish and size\"", fake.Request.Input);
         Assert.DoesNotContain("session_token", fake.Request.Input);
+    }
+
+    [Fact]
+    public async Task Extractor_UsesSelectedJobCurrencyHintForSymbolOnlyPrice()
+    {
+        var fake = new FakeProvider("""{"name":"Rug","description":null,"candidateRrpCents":186000,"currency":"AUD","sku":null,"attributes":[{"key":"size","label":"Size","value":"W2500 x D3500mm","valueType":"text","unit":"mm"}],"identifiers":[],"customFields":[{"key":"size","label":"Selected size","value":"W2000 x D3000mm","valueType":"text","unit":"mm"}],"imageUrls":[]}""");
+        var result = await new SupplierPageTextExtractor(fake).ExtractAsync(
+            "model", new Uri("https://supplier.example/rug"),
+            "Rug\nSize: W2000 x D3000mm\n$1,860.00",
+            null, "AUD");
+
+        Assert.Equal(186000, result.Suggestion.CandidateRrpCents);
+        Assert.Equal("AUD", result.Suggestion.Currency);
+        Assert.Equal("W2000 x D3000mm", Assert.Single(result.Suggestion.CustomFields).Value);
+        Assert.Contains("$1,860.00", fake.Request!.Input);
+        Assert.Contains("\"defaultRequest\":\"Extract the active displayed price", fake.Request.Input);
+        Assert.Contains("\"userRequest\":null", fake.Request.Input);
+        Assert.Contains("currencyHint\":\"AUD", fake.Request.Input);
     }
 
     [Fact]

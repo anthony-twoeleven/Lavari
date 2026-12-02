@@ -5,6 +5,9 @@
 @inject IFormattingService Formatting
 @inject Microsoft.JSInterop.IJSRuntime JS
 @using Microsoft.JSInterop
+@using Lavari.Contracts.Business
+
+<NavigationLock ConfirmExternalNavigation="@(_showLineItemProcurement && (_saving || LineItemProcurementDirty))" OnBeforeInternalNavigation="BeforeProcurementNavigationAsync" />
 
 @if (_job is null && _loading)
 {
@@ -225,17 +228,79 @@ else
             <ChildContent>
                 <div class="lv-table-wrap">
                     <table class="lv-table">
-                        <thead><tr><th>Item / Room</th><th>Requirements</th><th>Qty</th><th>Cost</th><th>Sell Price</th><th></th></tr></thead>
+                        <thead><tr><th>Item / Room</th><th>Requirements</th><th>Qty</th><th>Cost</th><th>Sell Price</th>@if (CanViewItemFinance) { <th>Quote / invoice</th> }@if (AppState.Can(ModuleKeys.Procurement, AccessLevel.Read)) { <th>Procurement</th> }<th></th></tr></thead>
                         <tbody>
                             @foreach (var li in _lineItems)
                             {
+                                var previewImageId = li.ImageAssetId ?? li.ImageAssetIds.FirstOrDefault();
                                 <tr>
-                                    <td><strong>@li.Title</strong><div><small>@li.RoomOrArea</small></div></td>
+                                    <td>
+                                        <div class="lv-row" style="align-items:flex-start;gap:10px">
+                                            @if (previewImageId != Guid.Empty && AppState.Can(ModuleKeys.ImageLibrary, AccessLevel.Read))
+                                            {
+                                                <a href="/api/images/@previewImageId/content" target="_blank" rel="noopener" title="View line item image">
+                                                    <img src="/api/images/@previewImageId/content?thumb=true" alt="@li.Title"
+                                                         style="width:48px;height:48px;object-fit:cover;border-radius:6px;background:var(--md-sys-color-surface-container);flex-shrink:0" />
+                                                </a>
+                                            }
+                                            <div>
+                                                <strong>@li.Title</strong>
+                                                <div><small>@li.RoomOrArea</small></div>
+                                                @if (!string.IsNullOrWhiteSpace(li.Sku))
+                                                {
+                                                    <div><small>SKU: @li.Sku</small></div>
+                                                }
+                                                @if (li.ImageAssetIds.Count > 1 && AppState.Can(ModuleKeys.ImageLibrary, AccessLevel.Read))
+                                                {
+                                                    <div><LvBadge>@li.ImageAssetIds.Count images</LvBadge></div>
+                                                }
+                                            </div>
+                                        </div>
+                                    </td>
                                     <td>@li.RequirementsNote</td>
                                     <td>@((li.QuantityMilli / 1000m).ToString("0.###")) @li.Unit</td>
                                     <td>@Formatting.FormatMoney(new MoneyCents(li.CostCents, li.Currency))</td>
                                     <td><strong>@Formatting.FormatMoney(new MoneyCents(li.UnitSellPriceCents, li.Currency))</strong></td>
+                                    @if (CanViewItemFinance)
+                                    {
+                                        <td>
+                                            @if (_financialStatusLoaded && _itemFinancialStatus.TryGetValue(li.Id, out var financial))
+                                            {
+                                                @if (financial.DoNotQuote == true) { <div>Do not quote</div> }
+                                                @if (financial.IsQuoted == true) { <div>Quoted@(financial.IsRequoteable == true ? " - requoteable" : "")</div> }
+                                                else if (financial.IsQuoted == false) { <div>Not quoted</div> }
+                                                @if (financial.IsInvoiced == true) { <div>@(financial.IsInvoiceComplete == true ? "Invoice complete" : "Invoiced")</div> }
+                                                else if (financial.IsInvoiced == false) { <div>Not invoiced</div> }
+                                                @if (AppState.Can(ModuleKeys.Quotes, AccessLevel.Alter) && AppState.Can(ModuleKeys.JobLineItems, AccessLevel.Alter) && AppState.Can(ModuleKeys.Jobs, AccessLevel.Alter))
+                                                {
+                                                    <LvButton Variant="outlined" Small="true" Disabled="@_saving" OnClick="() => SetQuoteExclusionAsync(li, financial.DoNotQuote != true)">
+                                                        @(financial.DoNotQuote == true ? "Allow quoting" : "Do not quote")
+                                                    </LvButton>
+                                                }
+                                            }
+                                            else { <span>Financial status unavailable</span> }
+                                        </td>
+                                    }
+                                    @if (AppState.Can(ModuleKeys.Procurement, AccessLevel.Read))
+                                    {
+                                        <td>
+                                            @if (!_lineItemProcurementLoaded)
+                                            {
+                                                <span>Procurement status unavailable</span>
+                                            }
+                                            else if (_lineItemProcurement.TryGetValue(li.Id, out var procurement))
+                                            {
+                                                @if (procurement.IsProcured) { <div>Procured</div> }
+                                                @if (procurement.IsUnavailable) { <div>Unavailable: @procurement.UnavailableReason</div> }
+                                                @if (procurement.EstimatedArrivalDate.HasValue) { <div>Estimated arrival: @Formatting.FormatCalendarDate(procurement.EstimatedArrivalDate.Value)</div> }
+                                                @if (!procurement.IsProcured && !procurement.IsUnavailable) { <div>Not marked</div> }
+                                            }
+                                            else { <span>Not marked</span> }
+                                            <LvButton Variant="outlined" Small="true" Disabled="@(!_lineItemProcurementLoaded)" OnClick="() => OpenLineItemProcurementAsync(li)">Procurement</LvButton>
+                                        </td>
+                                    }
                                     <td>
+                                        <LvButton Variant="tonal" Small="true" OnClick="() => OpenManageLineItemAsync(li)">Manage</LvButton>
                                         <LvButton Variant="outlined" Small="true" OnClick="() => ShowTimelineAsync(li.Id)">History</LvButton>
                                     </td>
                                 </tr>
@@ -248,9 +313,12 @@ else
     }
     else if (_tab == "moodboards")
     {
-        <LvCard Title="Mood Boards &amp; Branded Canvases" Subtitle="Multiple branded canvases per board — add job resources, uploads or text, then Save as PDF">
+        <LvCard Title="Mood Boards &amp; Branded Canvases" Subtitle="Multiple branded canvases per board — add full-size images or rich formatted text, arrange, crop, rotate and Save as PDF">
             <HeaderActions>
-                <LvButton Small="true" OnClick="() => _showNewBoardModal = true">+ New Mood Board</LvButton>
+                @if (AppState.Can(ModuleKeys.MoodBoards, AccessLevel.Alter))
+                {
+                    <LvButton Small="true" OnClick="() => _showNewBoardModal = true">+ New Mood Board</LvButton>
+                }
             </HeaderActions>
             <ChildContent>
                 @if (_moodBoards.Count == 0)
@@ -273,7 +341,10 @@ else
                             {
                                 <LvButton Variant="@(c.Id == _selectedCanvas?.Id ? "filled" : "outlined")" Small="true" OnClick="() => SelectCanvas(c)">@c.Name</LvButton>
                             }
-                            <LvButton Variant="tonal" Small="true" OnClick="AddCanvasToBoardAsync">+ Add Canvas</LvButton>
+                            @if (AppState.Can(ModuleKeys.MoodBoards, AccessLevel.Alter))
+                            {
+                                <LvButton Variant="tonal" Small="true" OnClick="AddCanvasToBoardAsync">+ Add Canvas</LvButton>
+                            }
                             <LvButton Variant="outlined" Small="true" OnClick="() => ExportMoodBoardPdfAsync(false)">Save Full Board PDF</LvButton>
                             @if (_selectedCanvas is not null)
                             {
@@ -283,64 +354,17 @@ else
 
                         @if (_selectedCanvas is not null)
                         {
-                            <div class="lv-row" style="margin-bottom:12px">
-                                <LvButton Variant="tonal" Small="true" OnClick="AddTextToCanvas">+ Add Text</LvButton>
-                                <LvButton Variant="tonal" Small="true" OnClick="() => _showCanvasImagePicker = true">+ Add Image (Library / Upload)</LvButton>
-                                <LvButton Small="true" Loading="_saving" OnClick="SaveCanvasLayoutAsync">Save Canvas Layout</LvButton>
-                            </div>
-
-                            <div class="lv-canvas-stage" style="background:@_selectedCanvas.BackgroundColorHex">
-                                <div class="lv-canvas-brand-bar" style="background:@_selectedCanvas.Branding.PrimaryColorHex">
-                                    <span>@_selectedCanvas.Branding.CompanyName</span>
-                                    <span>@_selectedBoard.Name • @_selectedCanvas.Name</span>
-                                </div>
-                                @foreach (var el in _canvasElements.OrderBy(e => e.ZIndex))
-                                {
-                                    var leftPct = (el.X / _selectedCanvas.WidthPx * 100.0).ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
-                                    var topPct = (el.Y / _selectedCanvas.HeightPx * 100.0).ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
-                                    var wPct = (el.Width / _selectedCanvas.WidthPx * 100.0).ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
-                                    var hPct = (el.Height / _selectedCanvas.HeightPx * 100.0).ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
-                                    <div class="lv-canvas-item @(el.Id == _selectedElementId ? "selected" : "")"
-                                         style="left:@(leftPct)%;top:@(topPct)%;width:@(wPct)%;height:@(hPct)%;z-index:@el.ZIndex"
-                                         @onclick="() => _selectedElementId = el.Id">
-                                        @if (el.ElementType == MoodBoardElementType.Image && el.ImageAssetId.HasValue)
-                                        {
-                                            <img src="/api/images/@el.ImageAssetId/content" alt="@(el.Caption ?? "Mood board image")" style="width:100%;height:100%;object-fit:contain" />
-                                        }
-                                        else
-                                        {
-                                            <div style="padding:8px;color:@el.TextColorHex;font-size:0.95rem;font-weight:600">@el.TextContent</div>
-                                        }
-                                    </div>
-                                }
-                            </div>
-
-                            <h3 style="margin:14px 0 6px;font-size:0.98rem">Accessible Element List &amp; Positioning</h3>
-                            <div class="lv-table-wrap">
-                                <table class="lv-table">
-                                    <thead><tr><th>Type / Content</th><th>X</th><th>Y</th><th>W</th><th>H</th><th>Layer (Z)</th><th></th></tr></thead>
-                                    <tbody>
-                                        @foreach (var el in _canvasElements)
-                                        {
-                                            <tr>
-                                                <td>
-                                                    @if (el.ElementType == MoodBoardElementType.Text)
-                                                    {
-                                                        <input class="lv-input" value="@el.TextContent" @oninput="e => UpdateEl(el.Id, x => x with { TextContent = e.Value?.ToString() })" />
-                                                    }
-                                                    else { <LvBadge Tone="primary">Image</LvBadge> <span>@el.Caption</span> }
-                                                </td>
-                                                <td><input class="lv-input" style="width:72px" type="number" value="@el.X" @onchange="e => UpdateEl(el.Id, x => x with { X = ParseDouble(e.Value, x.X) })" /></td>
-                                                <td><input class="lv-input" style="width:72px" type="number" value="@el.Y" @onchange="e => UpdateEl(el.Id, x => x with { Y = ParseDouble(e.Value, x.Y) })" /></td>
-                                                <td><input class="lv-input" style="width:72px" type="number" value="@el.Width" @onchange="e => UpdateEl(el.Id, x => x with { Width = Math.Max(40, ParseDouble(e.Value, x.Width)) })" /></td>
-                                                <td><input class="lv-input" style="width:72px" type="number" value="@el.Height" @onchange="e => UpdateEl(el.Id, x => x with { Height = Math.Max(40, ParseDouble(e.Value, x.Height)) })" /></td>
-                                                <td><input class="lv-input" style="width:64px" type="number" value="@el.ZIndex" @onchange="e => UpdateEl(el.Id, x => x with { ZIndex = (int)ParseDouble(e.Value, x.ZIndex) })" /></td>
-                                                <td><LvButton Variant="outlined" Small="true" OnClick="() => _canvasElements.RemoveAll(x => x.Id == el.Id)">Remove</LvButton></td>
-                                            </tr>
-                                        }
-                                    </tbody>
-                                </table>
-                            </div>
+                            <LvMoodBoardEditor @ref="_moodBoardEditor"
+                                               BoardName="@_selectedBoard.Name"
+                                               Canvas="@_selectedCanvas"
+                                               Elements="@_canvasElements"
+                                               CanEdit="@AppState.Can(ModuleKeys.MoodBoards, AccessLevel.Alter)"
+                                               IsDirty="@IsCanvasDirty"
+                                               Saving="_saving"
+                                               ElementsChanged="OnCanvasElementsChangedAsync"
+                                               OnRequestAddImage="OpenCanvasImagePickerAsync"
+                                               OnSave="SaveCanvasLayoutAsync"
+                                               OnDiscard="DiscardCanvasDraftAsync" />
                         }
                     }
                 }
@@ -365,20 +389,25 @@ else
                             {
                                 <tr>
                                     <td><strong>@doc.DocumentNumber</strong></td>
-                                    <td><LvBadge Tone="@(doc.Status == "Issued" ? "success" : "warning")">@doc.DocumentType • @doc.Status</LvBadge></td>
+                                    <td><LvBadge Tone="@(doc.Status == "Issued" ? "success" : "warning")">@doc.DocumentType • @doc.Status@(doc.IsPaid ? " • Paid" : "")</LvBadge></td>
                                     <td><small>@doc.CalculationMode</small></td>
                                     <td><strong>@Formatting.FormatMoney(new MoneyCents(doc.AppliedTotalCents, doc.Currency))</strong></td>
                                     <td class="lv-row">
-                                        <LvButton Variant="tonal" Small="true" OnClick="() => DownloadDocxAsync(doc)">Word .docx</LvButton>
-                                        <LvButton Small="true" OnClick="() => DownloadPdfAsync(doc)">Save PDF</LvButton>
+                                        <LvButton Variant="tonal" Small="true" OnClick="() => DownloadDocxAsync(doc)">@(doc.Status == "Draft" ? "Draft Word" : "Word .docx")</LvButton>
+                                        <LvButton Small="true" OnClick="() => DownloadPdfAsync(doc)">@(doc.Status == "Draft" ? "Draft PDF" : "Save PDF")</LvButton>
                                         @if (doc.DocumentType == FinancialDocumentType.Quote)
                                         {
                                             <LvButton Variant="outlined" Small="true" OnClick="() => ConvertToInvoiceAsync(doc.Id)">To Invoice</LvButton>
                                         }
                                         @if (doc.Status == "Draft")
                                         {
-                                            <LvButton Variant="outlined" Small="true" OnClick="() => IssueDocumentAsync(doc)">Issue</LvButton>
+                                            <LvButton Variant="outlined" Small="true" Disabled="@_saving" OnClick="() => IssueDocumentAsync(doc)">Generate &amp; issue</LvButton>
                                         }
+                                        @if (doc.DocumentType == FinancialDocumentType.Invoice && doc.Status == "Issued" && !doc.IsPaid && AppState.Can(ModuleKeys.Invoices, AccessLevel.Alter))
+                                        {
+                                            <LvButton Variant="outlined" Small="true" Disabled="@_saving" OnClick="() => MarkInvoicePaidAsync(doc)">Mark paid</LvButton>
+                                        }
+                                        <LvButton Variant="outlined" Small="true" OnClick="() => ShowDocumentHistoryAsync(doc.Id)">History</LvButton>
                                     </td>
                                 </tr>
                             }
@@ -415,7 +444,7 @@ else
 
             @if (AppState.Can(ModuleKeys.Receipts, AccessLevel.Read))
             {
-            <LvCard Title="Paper Receipts" Subtitle="Capture with device camera or upload image (stored at ≤1080p)">
+            <LvCard Title="Paper Receipts" Subtitle="Capture with device camera or upload full-size image">
                 <HeaderActions>
                     @if (AppState.Can(ModuleKeys.Receipts, AccessLevel.Alter))
                     { <LvButton Small="true" OnClick="() => _showReceiptModal = true">+ Capture / Upload Receipt</LvButton> }
@@ -555,33 +584,215 @@ else
         </Actions>
     </LvDialog>
 
-    <!-- Add Job Line Item Modal -->
-    <LvDialog Open="_showLineItemModal" Title="Add Job Line Item" OnClose="() => _showLineItemModal = false">
+    <!-- Add or manage job line item -->
+    <LvDialog Open="_showLineItemModal" Title="@LineItemModalTitle" OnClose="CloseLineItemModal">
         <ChildContent>
             <LvErrorBanner Error="_error" />
             <div style="display:flex;flex-direction:column;gap:12px">
-                <LvTextField Label="Title" Required="true" Value="@_liTitle" ValueChanged="v => _liTitle = v ?? string.Empty" />
-                <LvTextField Label="Room / Area" Value="@_liRoom" ValueChanged="v => _liRoom = v" />
-                <LvTextField Label="Specific Requirements (e.g. Black frame, 500x760mm)" Multiline="true" Value="@_liReq" ValueChanged="v => _liReq = v" />
-                <div class="lv-grid-3">
-                    <LvTextField Label="Qty" InputType="number" Value="@_liQty" ValueChanged="v => _liQty = v ?? string.Empty" />
-                    <LvTextField Label="Our Cost" Value="@_liCost" ValueChanged="v => _liCost = v ?? string.Empty" />
-                    <LvTextField Label="Sell Price" Value="@_liSell" ValueChanged="v => _liSell = v ?? string.Empty" />
+                @if (LineItemFieldsDisabled && _lineItemBeingManaged is not null)
+                {
+                    <p class="lv-banner-warning">This line item is read-only until you hold the job edit lock and have permission to change job line items.</p>
+                }
+                <LvTextField Label="Title" Required="true" Disabled="@LineItemFieldsDisabled" Value="@_liTitle" ValueChanged="v => _liTitle = v ?? string.Empty" />
+                <div class="lv-grid-2">
+                    <LvTextField Label="Description" Disabled="@LineItemFieldsDisabled" Multiline="true" Value="@_liDescription" ValueChanged="v => _liDescription = v" />
+                    <LvTextField Label="Room / Area" Disabled="@LineItemFieldsDisabled" Value="@_liRoom" ValueChanged="v => _liRoom = v" />
                 </div>
+                <LvTextField Label="Source URL" Disabled="@LineItemFieldsDisabled" Value="@_liSourceUrl" ValueChanged="v => _liSourceUrl = v" />
+                <LvTextField Label="SKU" Disabled="@LineItemFieldsDisabled" Value="@_liSku" ValueChanged="v => _liSku = v" />
+                <div class="lv-attr-section">
+                    <div class="lv-attr-header">
+                        <div class="lv-attr-title-group">
+                            <span class="lv-attr-section-title">Selected attributes and custom fields</span>
+                            @if (_liAttributes.Count > 0)
+                            {
+                                <span class="lv-attr-count">@_liAttributes.Count</span>
+                            }
+                        </div>
+                        @if (!LineItemFieldsDisabled)
+                        {
+                            <LvButton Variant="tonal" Small="true"
+                                      Disabled="@(_liAttributes.Count >= ProductAttributeEditorHelper.MaxAttributes)"
+                                      OnClick="OpenAddLineItemAttributeModal">+ Add field</LvButton>
+                        }
+                    </div>
+                    @if (_liAttributes.Count == 0)
+                    {
+                        <div class="lv-attr-empty">No attributes or custom fields added.</div>
+                    }
+                    else
+                    {
+                        <ul class="lv-attr-grid" aria-label="Selected attributes and custom fields">
+                            @foreach (var attr in _liAttributes)
+                            {
+                                var displayLabel = string.IsNullOrWhiteSpace(attr.Label) ? "Untitled field" : attr.Label;
+                                <li class="lv-attr-item" @key="attr">
+                                    <div class="lv-attr-item-body">
+                                        <div class="lv-attr-item-head">
+                                            <span class="lv-attr-item-label">@displayLabel</span>
+                                            @if (attr.ValueType != ProductAttributeValueTypes.Text)
+                                            {
+                                                <span class="lv-attr-item-type">@ProductAttributeEditorHelper.TypeDisplayName(attr.ValueType)</span>
+                                            }
+                                        </div>
+                                        <div class="lv-attr-item-value">
+                                            @if (string.IsNullOrWhiteSpace(attr.Value))
+                                            {
+                                                <span class="lv-attr-item-muted">—</span>
+                                            }
+                                            else if (attr.ValueType == ProductAttributeValueTypes.Url &&
+                                                     ProductAttributeEditorHelper.IsSafeHttpUrl(attr.Value))
+                                            {
+                                                <a class="lv-attr-link" href="@attr.Value" target="_blank" rel="noopener noreferrer">@attr.Value</a>
+                                            }
+                                            else if (attr.ValueType == ProductAttributeValueTypes.Date &&
+                                                     ProductAttributeEditorHelper.TryParseIsoDate(attr.Value, out var parsedDate))
+                                            {
+                                                @Formatting.FormatCalendarDate(parsedDate)
+                                            }
+                                            else
+                                            {
+                                                @attr.Value
+                                            }
+                                            @if (!string.IsNullOrWhiteSpace(attr.Unit))
+                                            {
+                                                <span class="lv-attr-item-unit">@attr.Unit</span>
+                                            }
+                                        </div>
+                                    </div>
+                                    @if (!LineItemFieldsDisabled)
+                                    {
+                                        <div class="lv-attr-item-actions">
+                                            <LvButton Variant="tonal" Small="true" Class="lv-attr-btn"
+                                                      AriaLabel="@($"Edit {displayLabel}")"
+                                                      OnClick="() => OpenEditLineItemAttributeModal(attr)">Edit</LvButton>
+                                            <LvButton Variant="outlined" Small="true" Class="lv-attr-btn"
+                                                      AriaLabel="@($"Remove {displayLabel}")"
+                                                      OnClick="() => RemoveLineItemAttribute(attr)">Remove</LvButton>
+                                        </div>
+                                    }
+                                </li>
+                            }
+                        </ul>
+                    }
+                </div>
+                <LvTextField Label="Specific Requirements" Disabled="@LineItemFieldsDisabled" Multiline="true" Value="@_liReq" ValueChanged="v => _liReq = v" />
+                <div class="lv-grid-3">
+                    <LvTextField Label="Quantity" InputType="number" Disabled="@LineItemFieldsDisabled" Value="@_liQty" ValueChanged="v => _liQty = v ?? string.Empty" />
+                    <LvTextField Label="Unit" Disabled="@LineItemFieldsDisabled" Value="@_liUnit" ValueChanged="v => _liUnit = v ?? string.Empty" />
+                    <LvTextField Label="Currency" Disabled="@LineItemFieldsDisabled" Value="@_liCurrency" ValueChanged="v => _liCurrency = v ?? string.Empty" />
+                </div>
+                <div class="lv-grid-3">
+                    <LvTextField Label="Cost" Disabled="@LineItemFieldsDisabled" Value="@_liCost" ValueChanged="v => _liCost = v ?? string.Empty" />
+                    <LvTextField Label="RRP" Disabled="@LineItemFieldsDisabled" Value="@_liRrp" ValueChanged="v => _liRrp = v ?? string.Empty" />
+                    <LvTextField Label="Sell Price" Disabled="@LineItemFieldsDisabled" Value="@_liSell" ValueChanged="v => _liSell = v ?? string.Empty" />
+                </div>
+                <LvTextField Label="Notes" Disabled="@LineItemFieldsDisabled" Multiline="true" Value="@_liNotes" ValueChanged="v => _liNotes = v" />
+                @if (_lineItemBeingManaged is not null && _lineItemBeingManaged.ImageAssetIds.Count > 0 && AppState.Can(ModuleKeys.ImageLibrary, AccessLevel.Read))
+                {
+                    <div>
+                        <strong>Linked Media Library Images (@_lineItemBeingManaged.ImageAssetIds.Count)</strong>
+                        <div class="lv-row" style="flex-wrap:wrap;gap:10px;margin-top:8px">
+                            @foreach (var imgId in _lineItemBeingManaged.ImageAssetIds)
+                            {
+                                <div style="display:flex;flex-direction:column;gap:4px;align-items:center">
+                                    <a href="/api/images/@imgId/content" target="_blank" rel="noopener">
+                                        <img src="/api/images/@imgId/content?thumb=true" alt="@_liTitle"
+                                             style="width:88px;height:88px;object-fit:cover;border-radius:8px;border:2px solid @(imgId == _liImageAssetId ? "var(--md-sys-color-primary)" : "var(--md-sys-color-outline-variant)")" />
+                                    </a>
+                                    @if (imgId == _liImageAssetId)
+                                    {
+                                        <LvBadge Tone="primary">Primary</LvBadge>
+                                    }
+                                    else if (!LineItemFieldsDisabled)
+                                    {
+                                        <LvButton Variant="outlined" Small="true" OnClick="() => _liImageAssetId = imgId">Set primary</LvButton>
+                                    }
+                                </div>
+                            }
+                        </div>
+                    </div>
+                }
             </div>
         </ChildContent>
         <Actions>
-            <LvButton Variant="outlined" OnClick="() => _showLineItemModal = false">Cancel</LvButton>
-            <LvButton Loading="_saving" Disabled="@string.IsNullOrWhiteSpace(_liTitle)" OnClick="SaveLineItemAsync">Add Item</LvButton>
+            <LvButton Variant="outlined" OnClick="CloseLineItemModal">Cancel</LvButton>
+            @if (!LineItemFieldsDisabled)
+            {
+                <LvButton Loading="_saving" Disabled="@string.IsNullOrWhiteSpace(_liTitle)" OnClick="SaveLineItemAsync">@LineItemSaveLabel</LvButton>
+            }
         </Actions>
     </LvDialog>
 
-    <!-- Line Item Audit Timeline Modal -->
-    <LvDialog Open="_showTimelineModal" Title="Line Item Audit History" OnClose="() => _showTimelineModal = false">
+    <!-- Add or edit a single line item attribute -->
+    <LvDialog Open="@(_attributeModalDraft is not null)" Title="@AttributeModalTitle" OnClose="CloseAttributeModal">
+        <ChildContent>
+            @if (_attributeModalDraft is not null)
+            {
+                <div style="display:flex;flex-direction:column;gap:12px">
+                    @if (!string.IsNullOrWhiteSpace(_attributeModalError))
+                    {
+                        <div class="lv-banner-error" role="alert">@_attributeModalError</div>
+                    }
+                    <LvTextField Label="Label" Required="true" MaxLength="@ProductAttributeEditorHelper.MaxLabelLength"
+                                 Placeholder="e.g. Size, Colour, Finish"
+                                 Disabled="@LineItemFieldsDisabled"
+                                 Value="@_attributeModalDraft.Label"
+                                 ValueChanged="SetAttributeDraftLabel" />
+                    <div class="lv-grid-2">
+                        <div class="lv-field">
+                            <label class="lv-label" for="lv-attr-modal-type">Type</label>
+                            <select id="lv-attr-modal-type" class="lv-select"
+                                    disabled="@LineItemFieldsDisabled"
+                                    value="@_attributeModalDraft.ValueType"
+                                    @onchange="HandleAttributeDraftTypeChanged">
+                                <option value="@ProductAttributeValueTypes.Text">Text</option>
+                                <option value="@ProductAttributeValueTypes.Number">Number</option>
+                                <option value="@ProductAttributeValueTypes.Url">URL</option>
+                                <option value="@ProductAttributeValueTypes.Date">Date</option>
+                            </select>
+                        </div>
+                        <LvTextField Label="Unit (optional)" MaxLength="@ProductAttributeEditorHelper.MaxUnitLength"
+                                     Placeholder="e.g. mm, kg, L"
+                                     Disabled="@LineItemFieldsDisabled"
+                                     Value="@_attributeModalDraft.Unit"
+                                     ValueChanged="SetAttributeDraftUnit" />
+                    </div>
+                    <LvTextField Label="Value" Required="true" MaxLength="@ProductAttributeEditorHelper.MaxValueLength"
+                                 InputType="@ProductAttributeEditorHelper.InputTypeFor(_attributeModalDraft.ValueType)"
+                                 Step="@(_attributeModalDraft.ValueType == ProductAttributeValueTypes.Number ? "any" : null)"
+                                 Placeholder="@AttributeValuePlaceholder(_attributeModalDraft.ValueType)"
+                                 Disabled="@LineItemFieldsDisabled"
+                                 Value="@_attributeModalDraft.Value"
+                                 ValueChanged="SetAttributeDraftValue" />
+                    <p class="lv-attr-key-hint">Key: @PreviewAttributeModalKey()</p>
+                </div>
+            }
+        </ChildContent>
+        <Actions>
+            <LvButton Variant="outlined" OnClick="CloseAttributeModal">Cancel</LvButton>
+            @if (!LineItemFieldsDisabled)
+            {
+                <LvButton Disabled="@IsAttributeModalSaveDisabled" OnClick="SaveAttributeModal">@AttributeModalSaveLabel</LvButton>
+            }
+        </Actions>
+    </LvDialog>
+
+    <LvDialog Open="_showTimelineModal" Title="Audit history" OnClose="() => _showTimelineModal = false">
         @foreach (var a in _timelineEntries)
         {
+            var historyTime = Formatting.FormatDateTime(a.OccurredAtUtc, _job.TimeZoneIana, AppState.BrowserTimeZone);
             <div class="lv-card lv-card-tonal" style="margin-bottom:8px;padding:10px">
-                <strong>@a.Operation</strong> by @a.ActorDisplayName at @a.OccurredAtUtc.ToString("u")
+                <strong>@a.EntityType - @a.Operation</strong> by @a.ActorDisplayName at @historyTime.JobLocalFormatted
+                @if (historyTime.ZonesDiffer && historyTime.BrowserLocalFormatted is not null)
+                {
+                    <span> (Local: @historyTime.BrowserLocalFormatted)</span>
+                }
+                <details>
+                    <summary>View changes</summary>
+                    @if (a.BeforeJson is not null) { <div>Before</div><pre style="white-space:pre-wrap;overflow-wrap:anywhere">@a.BeforeJson</pre> }
+                    @if (a.AfterJson is not null) { <div>After</div><pre style="white-space:pre-wrap;overflow-wrap:anywhere">@a.AfterJson</pre> }
+                </details>
             </div>
         }
     </LvDialog>
@@ -598,27 +809,69 @@ else
     </LvDialog>
 
     <!-- Canvas Image Picker / External Upload Modal -->
-    <LvDialog Open="_showCanvasImagePicker" Title="Add Image to Canvas" OnClose="() => _showCanvasImagePicker = false">
+    <LvDialog Open="_showCanvasImagePicker" Title="Add Full-Size Image to Canvas" OnClose="() => _showCanvasImagePicker = false">
         <div style="display:flex;flex-direction:column;gap:12px">
-            <strong>Upload External Image (auto-resized to ≤1080p)</strong>
+            <strong>Upload External Image (full-size + thumbnail)</strong>
             <InputFile OnChange="UploadImageToCanvasAsync" accept="image/jpeg,image/png,image/webp" />
-            <strong>Or Select from Library / Job Resources</strong>
-            <div class="lv-grid-3">
-                @foreach (var img in _availableImages)
-                {
-                    <div class="lv-card" style="padding:8px;cursor:pointer" @onclick="() => AddLibraryImageToCanvas(img)">
-                        <img src="/api/images/@img.Id/content?thumb=true" alt="@img.Title" style="width:100%;height:80px;object-fit:cover;border-radius:4px" />
-                        <small>@img.Title</small>
-                    </div>
-                }
+            <div class="lv-row" style="justify-content:space-between;align-items:center">
+                <strong>Or Select Full-Size Image from Library / Job Resources</strong>
+                <div class="lv-row" style="gap:6px">
+                    <LvButton Variant="@(_canvasPickerJobOnly ? "filled" : "outlined")" Small="true" OnClick="() => LoadCanvasPickerImagesAsync(true)">This Job</LvButton>
+                    <LvButton Variant="@(!_canvasPickerJobOnly ? "filled" : "outlined")" Small="true" OnClick="() => LoadCanvasPickerImagesAsync(false)">All Library</LvButton>
+                </div>
             </div>
+            <small>Thumbnails are previews only; selecting a card adds its full-size image to the canvas.</small>
+            @if (_availableImages.Count == 0)
+            {
+                <p style="font-size:0.88rem;color:var(--md-sys-color-on-surface-variant)">No images found in this view. Try switching to All Library or upload an image above.</p>
+            }
+            else
+            {
+                <div class="lv-grid-3">
+                    @foreach (var img in _availableImages)
+                    {
+                        <div class="lv-card" style="padding:8px;cursor:pointer" @onclick="() => AddLibraryImageToCanvasAsync(img)">
+                            <img src="/api/images/@img.Id/content?thumb=true" alt="@img.Title" style="width:100%;height:110px;object-fit:contain;border-radius:4px;background:var(--md-sys-color-surface-container)" />
+                            <div style="margin-top:4px;font-size:0.82rem;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">@img.Title</div>
+                            <small style="color:var(--md-sys-color-on-surface-variant)">@img.Width × @img.Height</small>
+                        </div>
+                    }
+                </div>
+            }
         </div>
     </LvDialog>
 
-    <!-- New Quote / Invoice Modal -->
-    <LvDialog Open="_showNewDocModal" Title="@($"Create {_newDocType}")" OnClose="() => _showNewDocModal = false">
+    <LvDialog Open="_showLineItemProcurement" Title="Line item procurement" OnClose="CloseLineItemProcurementAsync">
         <ChildContent>
             <div style="display:flex;flex-direction:column;gap:12px">
+                <strong>@_procurementLineItem?.Title</strong>
+                <LvErrorBanner Error="_error" />
+                @if (!_lineItemProcurementEditable)
+                {
+                    <p>Procurement is read-only. Alter permission and the job edit lock are required to make changes.</p>
+                }
+                <label class="lv-row"><input type="checkbox" @bind="_itemProcured" disabled="@(!_lineItemProcurementEditable || _saving)" /> Procured</label>
+                <LvTextField Label="Procurement notes" Multiline="true" MaxLength="2000" Disabled="@(!_lineItemProcurementEditable || _saving)" Value="@_itemProcurementNotes" ValueChanged="v => _itemProcurementNotes = v" />
+                <label class="lv-row"><input type="checkbox" @bind="_itemUnavailable" disabled="@(!_lineItemProcurementEditable || _saving)" /> Unavailable</label>
+                <LvTextField Label="Unavailable reason" Required="@_itemUnavailable" Multiline="true" MaxLength="2000" Disabled="@(!_lineItemProcurementEditable || _saving)" Value="@_itemUnavailableReason" ValueChanged="v => _itemUnavailableReason = v" />
+                <label class="lv-label" for="item-arrival">Estimated arrival date</label>
+                <input id="item-arrival" class="lv-input" type="date" @bind="_itemArrivalDate" disabled="@(!_lineItemProcurementEditable || _saving)" />
+            </div>
+        </ChildContent>
+        <Actions>
+            <LvButton Variant="outlined" Disabled="@_saving" OnClick="CloseLineItemProcurementAsync">Cancel</LvButton>
+            @if (_lineItemProcurementEditable)
+            {
+                <LvButton Loading="_saving" Disabled="@(!LineItemProcurementDirty || (_itemUnavailable && string.IsNullOrWhiteSpace(_itemUnavailableReason)))" OnClick="SaveLineItemProcurementAsync">Save</LvButton>
+            }
+        </Actions>
+    </LvDialog>
+
+    <!-- New Quote / Invoice Modal -->
+    <LvDialog Open="_showNewDocModal" Title="@($"Create {_newDocType}")" OnClose="CloseNewDocModal">
+        <ChildContent>
+            <div style="display:flex;flex-direction:column;gap:12px">
+                <LvErrorBanner Error="_error" />
                 <div class="lv-field">
                     <label class="lv-label">Calculation Mode</label>
                     <select class="lv-select" @bind="_newDocMode">
@@ -638,7 +891,33 @@ else
                         <LvTextField Label="Quantity" InputType="number" Value="@_newDocLineQty" ValueChanged="v => _newDocLineQty = v ?? string.Empty" />
                     </div>
                     <LvTextField Label="Discount Amount (optional)" Value="@_newDocDiscount" ValueChanged="v => _newDocDiscount = v ?? string.Empty" />
-                    @if (AppState.Can(ModuleKeys.JobLineItems, AccessLevel.Read))
+                    @if (AppState.Can(ModuleKeys.JobLineItems, AccessLevel.Read) && _newDocType == FinancialDocumentType.Quote)
+                    {
+                        @if (!_lineItemsLoaded || !_financialStatusLoaded)
+                        {
+                            <p>Job item status is unavailable; reload before creating a quote with job items.</p>
+                        }
+                        else
+                        {
+                            <strong>Job items</strong>
+                            @foreach (var item in _lineItems)
+                            {
+                                var status = _itemFinancialStatus[item.Id];
+                                var eligible = status.DoNotQuote != true && (status.IsQuoted != true || status.IsRequoteable == true);
+                                <div>
+                                    <label class="lv-row">
+                                        <input type="checkbox" checked="@_selectedQuoteItems.Contains(item.Id)" disabled="@(!eligible || _saving)" @onchange="e => SetQuoteItemSelection(item.Id, e.Value is true)" />
+                                        @item.Title @(status.IsRequoteable == true ? "(requoteable)" : status.IsQuoted == true ? "(already quoted)" : "")
+                                    </label>
+                                    <label class="lv-row">
+                                        <input type="checkbox" checked="@(status.DoNotQuote == true)" disabled="@(_saving || !CanChangeQuoteExclusion)" @onchange="e => SetQuoteExclusionAsync(item, e.Value is true)" />
+                                        Do not quote
+                                    </label>
+                                </div>
+                            }
+                        }
+                    }
+                    else if (AppState.Can(ModuleKeys.JobLineItems, AccessLevel.Read))
                     {
                         <label class="lv-row" style="font-size:0.86rem">
                             <input type="checkbox" @bind="_newDocIncludeJobItems" disabled="@(!_lineItemsLoaded)" /> Include all @_lineItems.Count job line item(s)
@@ -649,8 +928,8 @@ else
             </div>
         </ChildContent>
         <Actions>
-            <LvButton Variant="outlined" OnClick="() => _showNewDocModal = false">Cancel</LvButton>
-            <LvButton Loading="_saving" OnClick="CreateDocumentAsync">Create @_newDocType</LvButton>
+            <LvButton Variant="outlined" Disabled="@_saving" OnClick="CloseNewDocModal">Cancel</LvButton>
+            <LvButton Loading="_saving" Disabled="@(_newDocType == FinancialDocumentType.Quote && _newDocMode != "TotalOnly" && AppState.Can(ModuleKeys.JobLineItems, AccessLevel.Read) && (!_lineItemsLoaded || !_financialStatusLoaded))" OnClick="CreateDocumentAsync">Create @_newDocType Draft</LvButton>
         </Actions>
     </LvDialog>
 
@@ -675,7 +954,7 @@ else
         <ChildContent>
             <div style="display:flex;flex-direction:column;gap:12px">
                 <LvErrorBanner Error="_error" />
-                <div class="lv-banner-warning" style="font-size:0.82rem">Receipt photos are resized to at most 1080p; check legibility after upload.</div>
+                <div class="lv-banner-warning" style="font-size:0.82rem">Full-size receipt photos are kept with metadata stripped; check legibility after upload.</div>
                 <LvTextField Label="Merchant Name" Required="true" Value="@_recMerchant" ValueChanged="v => _recMerchant = v ?? string.Empty" />
                 <div class="lv-grid-2">
                     <div class="lv-field"><label class="lv-label">Receipt Date</label><input class="lv-input" type="date" @bind="_recDate" /></div>
@@ -735,13 +1014,23 @@ else
     private List<JobDateDto> _dates = [];
     private List<TimeEntryDto> _timeEntries = [];
     private List<JobLineItemDto> _lineItems = [];
+    private Dictionary<Guid, LineItemProcurementDto> _lineItemProcurement = [];
+    private bool _lineItemProcurementLoaded;
+    private Dictionary<Guid, LineItemFinancialStatusDto> _itemFinancialStatus = [];
+    private bool _financialStatusLoaded;
+    private readonly HashSet<Guid> _selectedQuoteItems = [];
+    private bool CanViewItemFinance => AppState.Can(ModuleKeys.Quotes, AccessLevel.Read) || AppState.Can(ModuleKeys.Invoices, AccessLevel.Read);
+    private bool CanChangeQuoteExclusion => AppState.Can(ModuleKeys.Jobs, AccessLevel.Alter) && AppState.Can(ModuleKeys.JobLineItems, AccessLevel.Alter) && AppState.Can(ModuleKeys.Quotes, AccessLevel.Alter);
     private bool _lineItemsLoaded;
     private List<MoodBoardDto> _moodBoards = [];
     private MoodBoardDto? _selectedBoard;
     private MoodBoardCanvasDto? _selectedCanvas;
     private List<MoodBoardElementDto> _canvasElements = [];
-    private Guid? _selectedElementId;
+    private List<MoodBoardElementDto> _savedCanvasElements = [];
+    private LvMoodBoardEditor? _moodBoardEditor;
+    private bool _canvasPickerJobOnly = true;
     private List<ImageAssetDto> _availableImages = [];
+    private bool IsCanvasDirty => _selectedCanvas is not null && !MoodBoardEditorHelper.AreElementListsEqual(_canvasElements, _savedCanvasElements);
     private List<FinancialDocumentDto> _documents = [];
     private List<ProcurementItemDto> _procurement = [];
     private List<ReceiptDto> _receipts = [];
@@ -775,12 +1064,54 @@ else
     private string _dateForecastDir = "None";
 
     private bool _showLineItemModal;
+    private bool _showLineItemProcurement;
+    private bool _lineItemProcurementEditable;
+    private bool _procurementAcquiredLease;
+    private JobLineItemDto? _procurementLineItem;
+    private LineItemProcurementDto? _itemProcurementBaseline;
+    private bool _itemProcured;
+    private string? _itemProcurementNotes;
+    private bool _itemUnavailable;
+    private string? _itemUnavailableReason;
+    private DateOnly? _itemArrivalDate;
+    private bool LineItemProcurementDirty =>
+        _itemProcured != (_itemProcurementBaseline?.IsProcured ?? false) ||
+        (_itemProcurementNotes ?? string.Empty) != (_itemProcurementBaseline?.ProcurementNotes ?? string.Empty) ||
+        _itemUnavailable != (_itemProcurementBaseline?.IsUnavailable ?? false) ||
+        (_itemUnavailableReason ?? string.Empty) != (_itemProcurementBaseline?.UnavailableReason ?? string.Empty) ||
+        _itemArrivalDate != _itemProcurementBaseline?.EstimatedArrivalDate;
+    private JobLineItemDto? _lineItemBeingManaged;
+    private bool _lineItemEditLeaseHeld;
     private string _liTitle = string.Empty;
+    private string? _liDescription;
     private string? _liRoom;
+    private string? _liSourceUrl;
+    private string? _liSku;
     private string? _liReq;
     private string _liQty = "1";
+    private string _liUnit = "ea";
+    private string _liCurrency = "AUD";
     private string _liCost = "0.00";
+    private string _liRrp = "0.00";
     private string _liSell = "0.00";
+    private string? _liNotes;
+    private Guid? _liImageAssetId;
+    private List<ProductAttributeEditorDraft> _liAttributes = [];
+    private ProductAttributeEditorDraft? _editingAttributeTarget;
+    private ProductAttributeEditorDraft? _attributeModalDraft;
+    private string? _attributeModalError;
+    private string LineItemModalTitle => _lineItemBeingManaged is null ? "Add Job Line Item" : "Manage Job Line Item";
+    private string LineItemSaveLabel => _lineItemBeingManaged is null ? "Add Item" : "Save Changes";
+    private string AttributeModalTitle => _editingAttributeTarget is null ? "Add Attribute" : "Edit Attribute";
+    private string AttributeModalSaveLabel => _editingAttributeTarget is null ? "Add Field" : "Apply Changes";
+    private bool CanManageLineItems => CanEditJob && AppState.Can(ModuleKeys.JobLineItems, AccessLevel.Alter);
+    private bool LineItemFieldsDisabled => !_lineItemEditLeaseHeld || !CanManageLineItems;
+    private bool IsAttributeModalSaveDisabled =>
+        LineItemFieldsDisabled ||
+        _attributeModalDraft is null ||
+        string.IsNullOrWhiteSpace(_attributeModalDraft.Label) ||
+        string.IsNullOrWhiteSpace(_attributeModalDraft.Value) ||
+        (_editingAttributeTarget is not null && _attributeModalDraft.HasSameValuesAs(_editingAttributeTarget));
 
     private bool _showTimelineModal;
     private List<AuditEntryDto> _timelineEntries = [];
@@ -887,6 +1218,19 @@ else
             var response = await Api.GetAsync<List<JobLineItemDto>>($"/api/jobs/{JobId}/line-items");
             if (response.IsSuccess && response.Data is not null) _lineItems = response.Data;
             else if (!response.IsSuccess) _error = response.Error;
+            await LoadLineItemFinancialStatusAsync();
+            _lineItemProcurement.Clear();
+            _lineItemProcurementLoaded = false;
+            if (AppState.Can(ModuleKeys.Procurement, AccessLevel.Read))
+            {
+                var statuses = await Api.GetAsync<List<LineItemProcurementDto>>($"/api/jobs/{JobId}/line-item-procurement");
+                if (statuses.IsSuccess && statuses.Data is not null)
+                {
+                    _lineItemProcurement = statuses.Data.ToDictionary(x => x.JobLineItemId);
+                    _lineItemProcurementLoaded = true;
+                }
+                else if (!statuses.IsSuccess) _error ??= statuses.Error;
+            }
         }
         else if (_tab == "moodboards" && AppState.Can(ModuleKeys.MoodBoards, AccessLevel.Read))
         {
@@ -904,9 +1248,7 @@ else
             else if (!response.IsSuccess) _error = response.Error;
             if (AppState.Can(ModuleKeys.ImageLibrary, AccessLevel.Read))
             {
-                var images = await Api.GetAsync<PagedResult<ImageAssetDto>>("/api/images?page=1&pageSize=30");
-                if (images.IsSuccess && images.Data is not null) _availableImages = images.Data.Items.ToList();
-                else if (!images.IsSuccess) _error ??= images.Error;
+                await LoadCanvasPickerImagesAsync(_canvasPickerJobOnly);
             }
         }
         else if (_tab == "finance" && (AppState.Can(ModuleKeys.Quotes, AccessLevel.Read) || AppState.Can(ModuleKeys.Invoices, AccessLevel.Read)))
@@ -926,6 +1268,7 @@ else
                     _newDocIncludeJobItems = true;
                 }
                 else if (!items.IsSuccess) _error ??= items.Error;
+                await LoadLineItemFinancialStatusAsync();
             }
         }
         else if (_tab == "procurement")
@@ -1181,9 +1524,189 @@ else
     }
 
     // --- Dates & Line Items ---
+    private async Task LoadLineItemFinancialStatusAsync()
+    {
+        _financialStatusLoaded = false;
+        _itemFinancialStatus.Clear();
+        if (!CanViewItemFinance) return;
+        var result = await Api.GetAsync<List<LineItemFinancialStatusDto>>($"/api/jobs/{JobId}/line-item-financial-status");
+        if (!result.IsSuccess || result.Data is null) { _error ??= result.Error; return; }
+        _itemFinancialStatus = result.Data.ToDictionary(s => s.JobLineItemId);
+        _financialStatusLoaded = _lineItems.All(i => _itemFinancialStatus.ContainsKey(i.Id));
+        if (!_financialStatusLoaded)
+            _error = new ApiErrorResponse { Code = "LAV-CONFLICT", Message = "Job items changed while loading. Reload before continuing.", PossibleCause = "The item list is out of date.", CorrelationId = "ui" };
+    }
+
+    private void SetQuoteItemSelection(Guid itemId, bool selected)
+    {
+        if (selected) _selectedQuoteItems.Add(itemId);
+        else _selectedQuoteItems.Remove(itemId);
+    }
+
+    private async Task SetQuoteExclusionAsync(JobLineItemDto item, bool exclude)
+    {
+        if (_saving || !CanChangeQuoteExclusion || !_itemFinancialStatus.TryGetValue(item.Id, out var current)) return;
+        _saving = true;
+        _error = null;
+        var acquired = false;
+        try
+        {
+            var status = await Api.GetAsync<EditLockStatusDto>($"/api/locks/Job/{JobId}");
+            if (!status.IsSuccess || status.Data is null) { _error = status.Error; return; }
+            _lockStatus = status.Data;
+            if (!_lockStatus.IsHeldByCurrentSession && !_lockStatus.IsCurrentSessionQueued)
+            {
+                await RequestModifyAsync();
+                acquired = _lockStatus?.IsHeldByCurrentSession == true;
+            }
+            if (_lockStatus is not { IsHeldByCurrentSession: true, LeaseId: not null, FencingVersion: not null } lease)
+            {
+                _error ??= new ApiErrorResponse { Code = "LAV-LOCK-001", Message = "The job is not available for editing yet.", PossibleCause = "Wait for your turn in the edit queue.", CorrelationId = "ui" };
+                return;
+            }
+            var result = await Api.PutAsync<LineItemFinancialStatusDto>($"/api/line-items/{item.Id}/quote-exclusion", new SetLineItemQuoteExclusionRequest
+            {
+                DoNotQuote = exclude, ConcurrencyToken = current.QuoteSettingsToken,
+                LeaseId = lease.LeaseId, FencingVersion = lease.FencingVersion
+            });
+            if (!result.IsSuccess || result.Data is null) { _error = result.Error; return; }
+            _itemFinancialStatus[item.Id] = result.Data;
+            if (exclude) _selectedQuoteItems.Remove(item.Id);
+            else if (result.Data.IsQuoted != true || result.Data.IsRequoteable == true) _selectedQuoteItems.Add(item.Id);
+        }
+        finally
+        {
+            try { if (acquired) await ReleaseOwnedJobLeaseAsync(); }
+            finally { _saving = false; }
+        }
+    }
+
+    private async Task OpenLineItemProcurementAsync(JobLineItemDto item)
+    {
+        _error = null;
+        _procurementLineItem = item;
+        _itemProcurementBaseline = _lineItemProcurement.GetValueOrDefault(item.Id);
+        _itemProcured = _itemProcurementBaseline?.IsProcured ?? false;
+        _itemProcurementNotes = _itemProcurementBaseline?.ProcurementNotes;
+        _itemUnavailable = _itemProcurementBaseline?.IsUnavailable ?? false;
+        _itemUnavailableReason = _itemProcurementBaseline?.UnavailableReason;
+        _itemArrivalDate = _itemProcurementBaseline?.EstimatedArrivalDate;
+        _lineItemProcurementEditable = false;
+        _procurementAcquiredLease = false;
+        if (AppState.Can(ModuleKeys.Jobs, AccessLevel.Alter) && AppState.Can(ModuleKeys.Procurement, AccessLevel.Alter))
+        {
+            var status = await Api.GetAsync<EditLockStatusDto>($"/api/locks/Job/{JobId}");
+            if (!status.IsSuccess) _error = status.Error;
+            else
+            {
+                _lockStatus = status.Data;
+                if (_lockStatus is { IsHeldByCurrentSession: false, IsCurrentSessionQueued: false })
+                {
+                    await RequestModifyAsync();
+                    _procurementAcquiredLease = _lockStatus?.IsHeldByCurrentSession == true;
+                }
+                _lineItemProcurementEditable = _lockStatus?.IsHeldByCurrentSession == true;
+            }
+        }
+        _showLineItemProcurement = true;
+    }
+
+    private async Task<bool> ConfirmProcurementDiscardAsync()
+    {
+        try { return await JS.InvokeAsync<bool>("confirm", "Discard your procurement changes?"); }
+        catch (JSDisconnectedException) { return false; }
+    }
+
+    private async Task BeforeProcurementNavigationAsync(LocationChangingContext context)
+    {
+        if (!_showLineItemProcurement) return;
+        if (_saving || (LineItemProcurementDirty && !await ConfirmProcurementDiscardAsync()))
+        {
+            context.PreventNavigation();
+            return;
+        }
+        if (_procurementAcquiredLease)
+        {
+            _procurementAcquiredLease = false;
+            await ReleaseOwnedJobLeaseAsync();
+        }
+    }
+
+    private async Task CloseLineItemProcurementAsync()
+    {
+        if (_saving || (LineItemProcurementDirty && !await ConfirmProcurementDiscardAsync())) return;
+        CloseLineItemProcurement();
+        if (_procurementAcquiredLease)
+        {
+            _procurementAcquiredLease = false;
+            await ReleaseOwnedJobLeaseAsync();
+        }
+    }
+
+    private async Task ReleaseOwnedJobLeaseAsync()
+    {
+        var released = await Api.PostAsync<EditLockStatusDto>("/api/locks/release", new EditLockActionRequest
+        {
+            RecordType = LockableRecordType.Job, RecordId = JobId, LeaseId = _lockStatus?.LeaseId, FencingVersion = _lockStatus?.FencingVersion
+        });
+        if (!released.IsSuccess) _error ??= released.Error;
+        else _lockStatus = released.Data;
+    }
+
+    private void CloseLineItemProcurement()
+    {
+        _showLineItemProcurement = false;
+        _procurementLineItem = null;
+    }
+
+    private async Task SaveLineItemProcurementAsync()
+    {
+        if (_saving || !_lineItemProcurementEditable || !LineItemProcurementDirty ||
+            (_itemUnavailable && string.IsNullOrWhiteSpace(_itemUnavailableReason)) ||
+            _procurementLineItem is null ||
+            _lockStatus is not { IsHeldByCurrentSession: true, LeaseId: not null, FencingVersion: not null } lease) return;
+        _saving = true;
+        _error = null;
+        try
+        {
+            var response = await Api.PutAsync<LineItemProcurementDto>($"/api/line-items/{_procurementLineItem.Id}/procurement", new UpdateLineItemProcurementRequest
+            {
+                IsProcured = _itemProcured,
+                ProcurementNotes = _itemProcurementNotes,
+                IsUnavailable = _itemUnavailable,
+                UnavailableReason = _itemUnavailableReason,
+                EstimatedArrivalDate = _itemArrivalDate,
+                ConcurrencyToken = _itemProcurementBaseline?.ConcurrencyToken,
+                LeaseId = lease.LeaseId,
+                FencingVersion = lease.FencingVersion
+            });
+            if (!response.IsSuccess)
+            {
+                _error = response.Error;
+                if (response.Error?.Code is "LAV-LOCK-001" or "LAV-LOCK-002" or "LAV-LOCK-003")
+                    _lineItemProcurementEditable = false;
+                return;
+            }
+            CloseLineItemProcurement();
+            if (_procurementAcquiredLease)
+            {
+                _procurementAcquiredLease = false;
+                await ReleaseOwnedJobLeaseAsync();
+            }
+            await RefreshTabDataAsync();
+        }
+        finally { _saving = false; }
+    }
+
     private async Task OpenLineItemAsync()
     {
         _error = null;
+        if (!AppState.Can(ModuleKeys.Jobs, AccessLevel.Alter) ||
+            !AppState.Can(ModuleKeys.JobLineItems, AccessLevel.Alter))
+        {
+            return;
+        }
+        ResetLineItemEditor();
         var status = await Api.GetAsync<EditLockStatusDto>($"/api/locks/Job/{JobId}");
         _lockStatus = status.Data;
         if (!status.IsSuccess)
@@ -1196,7 +1719,239 @@ else
             await RequestModifyAsync();
         }
 
-        _showLineItemModal = CanEditJob;
+        _lineItemEditLeaseHeld = _lockStatus?.IsHeldByCurrentSession == true;
+        _showLineItemModal = CanManageLineItems;
+    }
+
+    private async Task OpenManageLineItemAsync(JobLineItemDto item)
+    {
+        _error = null;
+        _lineItemBeingManaged = item;
+        _lineItemEditLeaseHeld = false;
+        _liTitle = item.Title;
+        _liDescription = item.Description;
+        _liRoom = item.RoomOrArea;
+        _liSourceUrl = item.SourceUrl;
+        _liSku = item.Sku;
+        _liReq = item.RequirementsNote;
+        _liQty = (item.QuantityMilli / 1000m).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+        _liUnit = item.Unit;
+        _liCurrency = item.Currency;
+        _liCost = new MoneyCents(item.CostCents, item.Currency).ToHumanDecimal().ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+        _liRrp = new MoneyCents(item.RrpCents, item.Currency).ToHumanDecimal().ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+        _liSell = new MoneyCents(item.UnitSellPriceCents, item.Currency).ToHumanDecimal().ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+        _liNotes = item.Notes;
+        _liImageAssetId = item.ImageAssetId;
+        _liAttributes = item.SelectedAttributes.Select(ProductAttributeEditorHelper.FromDto).ToList();
+        CloseAttributeModal();
+
+        if (AppState.Can(ModuleKeys.Jobs, AccessLevel.Alter) &&
+            AppState.Can(ModuleKeys.JobLineItems, AccessLevel.Alter))
+        {
+            var status = await Api.GetAsync<EditLockStatusDto>($"/api/locks/Job/{JobId}");
+            if (!status.IsSuccess)
+            {
+                _error = status.Error;
+            }
+            else
+            {
+                _lockStatus = status.Data;
+                if (_lockStatus is { IsHeldByCurrentSession: false, IsCurrentSessionQueued: false })
+                {
+                    await RequestModifyAsync();
+                }
+                _lineItemEditLeaseHeld = _lockStatus?.IsHeldByCurrentSession == true;
+            }
+        }
+        _showLineItemModal = true;
+    }
+
+    private void ResetLineItemEditor()
+    {
+        _lineItemBeingManaged = null;
+        _lineItemEditLeaseHeld = false;
+        _liTitle = string.Empty;
+        _liDescription = null;
+        _liRoom = null;
+        _liSourceUrl = null;
+        _liSku = null;
+        _liReq = null;
+        _liQty = "1";
+        _liUnit = "ea";
+        _liCurrency = _job?.DefaultCurrency ?? "AUD";
+        _liCost = "0.00";
+        _liRrp = "0.00";
+        _liSell = "0.00";
+        _liNotes = null;
+        _liImageAssetId = null;
+        _liAttributes = [];
+        CloseAttributeModal();
+    }
+
+    private void OpenAddLineItemAttributeModal()
+    {
+        if (LineItemFieldsDisabled || _liAttributes.Count >= ProductAttributeEditorHelper.MaxAttributes)
+        {
+            return;
+        }
+
+        _editingAttributeTarget = null;
+        _attributeModalDraft = new ProductAttributeEditorDraft();
+        _attributeModalError = null;
+    }
+
+    private void OpenEditLineItemAttributeModal(ProductAttributeEditorDraft attribute)
+    {
+        if (LineItemFieldsDisabled)
+        {
+            return;
+        }
+
+        _editingAttributeTarget = attribute;
+        _attributeModalDraft = attribute.Clone();
+        _attributeModalError = null;
+    }
+
+    private void CloseAttributeModal()
+    {
+        _editingAttributeTarget = null;
+        _attributeModalDraft = null;
+        _attributeModalError = null;
+    }
+
+    private void SetAttributeDraftLabel(string? value)
+    {
+        if (_attributeModalDraft is null) return;
+        _attributeModalDraft.Label = value ?? string.Empty;
+        _attributeModalError = null;
+    }
+
+    private void SetAttributeDraftValue(string? value)
+    {
+        if (_attributeModalDraft is null) return;
+        _attributeModalDraft.Value = value ?? string.Empty;
+        _attributeModalError = null;
+    }
+
+    private void SetAttributeDraftUnit(string? value)
+    {
+        if (_attributeModalDraft is null) return;
+        _attributeModalDraft.Unit = value;
+        _attributeModalError = null;
+    }
+
+    private void HandleAttributeDraftTypeChanged(ChangeEventArgs args)
+    {
+        if (_attributeModalDraft is null) return;
+        var selected = args.Value?.ToString();
+        _attributeModalDraft.ValueType = ProductAttributeValueTypes.IsSupported(selected)
+            ? selected!
+            : ProductAttributeValueTypes.Text;
+        _attributeModalError = null;
+    }
+
+    private IEnumerable<string> OtherAttributeKeys() =>
+        _liAttributes
+            .Where(item => !ReferenceEquals(item, _editingAttributeTarget))
+            .Select(item => ProductAttributeEditorHelper.IsValidKey(item.Key)
+                ? item.Key
+                : ProductAttributeEditorHelper.BuildKeyFromLabel(item.Label));
+
+    private string PreviewAttributeModalKey() =>
+        _attributeModalDraft is null
+            ? "attribute"
+            : ProductAttributeEditorHelper.ResolveUniqueKey(
+                _attributeModalDraft.Key,
+                _attributeModalDraft.Label,
+                OtherAttributeKeys());
+
+    private static string AttributeValuePlaceholder(string valueType) => valueType switch
+    {
+        ProductAttributeValueTypes.Number => "e.g. 2000 or 12.5",
+        ProductAttributeValueTypes.Url => "https://example.com/spec",
+        ProductAttributeValueTypes.Date => "YYYY-MM-DD",
+        _ => "e.g. W2000 x D3000mm"
+    };
+
+    private void SaveAttributeModal()
+    {
+        if (LineItemFieldsDisabled || _attributeModalDraft is null)
+        {
+            return;
+        }
+
+        if (!ProductAttributeEditorHelper.TryValidateAndNormalize(
+                _attributeModalDraft,
+                OtherAttributeKeys(),
+                out var normalized,
+                out var errorMessage) || normalized is null)
+        {
+            _attributeModalError = errorMessage;
+            return;
+        }
+
+        if (_editingAttributeTarget is not null)
+        {
+            _editingAttributeTarget.Key = normalized.Key;
+            _editingAttributeTarget.Label = normalized.Label;
+            _editingAttributeTarget.Value = normalized.Value;
+            _editingAttributeTarget.ValueType = normalized.ValueType;
+            _editingAttributeTarget.Unit = normalized.Unit;
+        }
+        else if (_liAttributes.Count < ProductAttributeEditorHelper.MaxAttributes)
+        {
+            _liAttributes.Add(ProductAttributeEditorHelper.FromDto(normalized));
+        }
+
+        CloseAttributeModal();
+    }
+
+    private void RemoveLineItemAttribute(ProductAttributeEditorDraft attribute)
+    {
+        if (LineItemFieldsDisabled)
+        {
+            return;
+        }
+
+        if (ReferenceEquals(_editingAttributeTarget, attribute))
+        {
+            CloseAttributeModal();
+        }
+
+        _liAttributes.Remove(attribute);
+    }
+
+    private ProductAttributeDto[] LineItemAttributes()
+    {
+        var results = new List<ProductAttributeDto>(_liAttributes.Count);
+        var usedKeys = new List<string>(_liAttributes.Count);
+        foreach (var attribute in _liAttributes)
+        {
+            if (string.IsNullOrWhiteSpace(attribute.Label) && string.IsNullOrWhiteSpace(attribute.Value))
+            {
+                continue;
+            }
+
+            var resolvedKey = ProductAttributeEditorHelper.ResolveUniqueKey(attribute.Key, attribute.Label, usedKeys);
+            usedKeys.Add(resolvedKey);
+            results.Add(new ProductAttributeDto
+            {
+                Key = resolvedKey,
+                Label = attribute.Label.Trim(),
+                Value = attribute.Value.Trim(),
+                ValueType = attribute.ValueType,
+                Unit = string.IsNullOrWhiteSpace(attribute.Unit) ? null : attribute.Unit.Trim()
+            });
+        }
+
+        return results.ToArray();
+    }
+
+    private void CloseLineItemModal()
+    {
+        CloseAttributeModal();
+        _showLineItemModal = false;
+        _lineItemBeingManaged = null;
     }
     private async Task SaveDateAsync()
     {
@@ -1226,30 +1981,48 @@ else
 
     private async Task SaveLineItemAsync()
     {
-        if (_saving || _lockStatus is not { IsHeldByCurrentSession: true, LeaseId: not null, FencingVersion: not null } lease) return;
+        if (_saving || LineItemFieldsDisabled ||
+            _lockStatus is not { IsHeldByCurrentSession: true, LeaseId: not null, FencingVersion: not null } lease) return;
         _saving = true; _error = null;
         try
         {
-            if (!decimal.TryParse(_liQty, out var q) || q <= 0 || q > long.MaxValue / 1000m || decimal.Truncate(q * 1000m) != q * 1000m)
+            if (!decimal.TryParse(_liQty, System.Globalization.NumberStyles.Number,
+                    System.Globalization.CultureInfo.InvariantCulture, out var q) ||
+                q <= 0 || q > long.MaxValue / 1000m || decimal.Truncate(q * 1000m) != q * 1000m)
             {
                 throw new Lavari.Domain.Errors.ValidationServiceException("Enter a positive quantity with at most three decimal places.");
             }
             var qty = (long)(q * 1000m);
-            var cost = Formatting.ParseMoneyInput(_liCost, _job!.DefaultCurrency);
-            var sell = Formatting.ParseMoneyInput(_liSell, _job.DefaultCurrency);
-            var resp = await Api.PostAsync<JobLineItemDto>($"/api/jobs/{JobId}/line-items", new UpsertJobLineItemRequest
+            var cost = Formatting.ParseMoneyInput(_liCost, _liCurrency);
+            var rrp = Formatting.ParseMoneyInput(_liRrp, _liCurrency);
+            var sell = Formatting.ParseMoneyInput(_liSell, _liCurrency);
+            var request = new UpsertJobLineItemRequest
             {
+                ProductId = _lineItemBeingManaged?.ProductId,
+                ProductVariantId = _lineItemBeingManaged?.ProductVariantId,
                 Title = _liTitle,
+                Description = _liDescription,
                 RoomOrArea = _liRoom,
+                SourceUrl = _liSourceUrl,
+                Sku = _liSku,
+                SelectedAttributes = LineItemAttributes(),
                 RequirementsNote = _liReq,
                 QuantityMilli = qty,
-                Currency = _job.DefaultCurrency,
+                Unit = _liUnit,
+                Currency = _liCurrency,
                 CostCents = cost.Cents,
-                RrpCents = sell.Cents,
+                RrpCents = rrp.Cents,
                 UnitSellPriceCents = sell.Cents,
+                ImageAssetId = _liImageAssetId,
+                Notes = _liNotes,
+                SortOrder = _lineItemBeingManaged?.SortOrder ?? _lineItems.Count,
+                ConcurrencyToken = _lineItemBeingManaged?.ConcurrencyToken,
                 LeaseId = lease.LeaseId,
                 FencingVersion = lease.FencingVersion
-            });
+            };
+            var resp = _lineItemBeingManaged is null
+                ? await Api.PostAsync<JobLineItemDto>($"/api/jobs/{JobId}/line-items", request)
+                : await Api.PutAsync<JobLineItemDto>($"/api/line-items/{_lineItemBeingManaged.Id}", request);
             if (!resp.IsSuccess)
             {
                 _error = resp.Error;
@@ -1257,11 +2030,14 @@ else
                 {
                     var status = await Api.GetAsync<EditLockStatusDto>($"/api/locks/Job/{JobId}");
                     _lockStatus = status.Data;
+                    _lineItemEditLeaseHeld = false;
+                    CloseAttributeModal();
                     _showLineItemModal = false;
                 }
                 return;
             }
-            _showLineItemModal = false; _liTitle = string.Empty;
+            _showLineItemModal = false;
+            ResetLineItemEditor();
             await RefreshTabDataAsync();
         }
         catch (Lavari.Domain.Errors.ValidationServiceException ex)
@@ -1275,6 +2051,15 @@ else
     {
         var resp = await Api.GetAsync<List<AuditEntryDto>>($"/api/line-items/{lineItemId}/timeline");
         if (resp.IsSuccess && resp.Data is not null) { _timelineEntries = resp.Data; _showTimelineModal = true; }
+        else _error = resp.Error;
+    }
+
+    private async Task ShowDocumentHistoryAsync(Guid documentId)
+    {
+        var response = await Api.GetAsync<List<AuditEntryDto>>($"/api/documents/{documentId}/history");
+        if (!response.IsSuccess || response.Data is null) { _error = response.Error; return; }
+        _timelineEntries = response.Data;
+        _showTimelineModal = true;
     }
 
     // --- Mood Boards ---
@@ -1289,6 +2074,66 @@ else
     {
         _selectedCanvas = c;
         _canvasElements = c?.Elements.ToList() ?? [];
+        _savedCanvasElements = c?.Elements.ToList() ?? [];
+    }
+
+    private async Task OnCanvasElementsChangedAsync(List<MoodBoardElementDto> next)
+    {
+        _canvasElements = next;
+        await UpdateCanvasDirtyGuardAsync();
+    }
+
+    private async Task DiscardCanvasDraftAsync()
+    {
+        _canvasElements = _savedCanvasElements.ToList();
+        await UpdateCanvasDirtyGuardAsync();
+    }
+
+    private async Task UpdateCanvasDirtyGuardAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("lavariInterop.setDirtyGuard", IsCanvasDirty);
+        }
+        catch (JSDisconnectedException) { }
+        catch (TaskCanceledException) { }
+    }
+
+    private async Task OpenCanvasImagePickerAsync()
+    {
+        _showCanvasImagePicker = true;
+        if (AppState.Can(ModuleKeys.ImageLibrary, AccessLevel.Read))
+        {
+            await LoadCanvasPickerImagesAsync(_canvasPickerJobOnly);
+        }
+    }
+
+    private async Task LoadCanvasPickerImagesAsync(bool jobOnly)
+    {
+        _canvasPickerJobOnly = jobOnly;
+        if (!AppState.Can(ModuleKeys.ImageLibrary, AccessLevel.Read)) return;
+
+        var url = jobOnly
+            ? $"/api/images?page=1&pageSize=100&jobId={JobId}"
+            : "/api/images?page=1&pageSize=100";
+        var images = await Api.GetAsync<PagedResult<ImageAssetDto>>(url);
+        if (images.IsSuccess && images.Data is not null)
+        {
+            _availableImages = images.Data.Items.ToList();
+            if (jobOnly && _availableImages.Count == 0)
+            {
+                _canvasPickerJobOnly = false;
+                var allImages = await Api.GetAsync<PagedResult<ImageAssetDto>>("/api/images?page=1&pageSize=100");
+                if (allImages.IsSuccess && allImages.Data is not null)
+                {
+                    _availableImages = allImages.Data.Items.ToList();
+                }
+            }
+        }
+        else if (!images.IsSuccess)
+        {
+            _error ??= images.Error;
+        }
     }
 
     private async Task CreateBoardAsync()
@@ -1313,40 +2158,23 @@ else
         await RefreshTabDataAsync();
     }
 
-    private void AddTextToCanvas()
+    private async Task AddLibraryImageToCanvasAsync(ImageAssetDto img)
     {
-        _canvasElements.Add(new MoodBoardElementDto
-        {
-            Id = Guid.NewGuid(),
-            ElementType = MoodBoardElementType.Text,
-            TextContent = "Room concept notes",
-            FontSizePx = 28,
-            TextColorHex = _selectedCanvas?.Branding.TextColorHex ?? "#1F1B16",
-            X = 80,
-            Y = 120,
-            Width = 420,
-            Height = 90,
-            ZIndex = _canvasElements.Count + 1
-        });
-    }
-
-    private void AddLibraryImageToCanvas(ImageAssetDto img)
-    {
-        _canvasElements.Add(new MoodBoardElementDto
-        {
-            Id = Guid.NewGuid(),
-            ElementType = MoodBoardElementType.Image,
-            ImageAssetId = img.Id,
-            Caption = img.Title,
-            FontSizePx = 16,
-            TextColorHex = "#1F1B16",
-            X = 60 + (_canvasElements.Count * 40),
-            Y = 120,
-            Width = 420,
-            Height = 300,
-            ZIndex = _canvasElements.Count + 1
-        });
+        if (_selectedCanvas is null) return;
+        var created = MoodBoardEditorHelper.CreateImageElement(
+            img,
+            _selectedCanvas.WidthPx,
+            _selectedCanvas.HeightPx,
+            _canvasElements);
+        var next = _canvasElements.ToList();
+        next.Add(created);
+        _canvasElements = next;
         _showCanvasImagePicker = false;
+        await UpdateCanvasDirtyGuardAsync();
+        if (_moodBoardEditor is not null)
+        {
+            await _moodBoardEditor.SelectNewlyAddedElementAsync(created.Id);
+        }
     }
 
     private async Task UploadImageToCanvasAsync(InputFileChangeEventArgs e)
@@ -1363,7 +2191,7 @@ else
         };
         var resp = await Api.UploadFileAsync<ImageAssetDto>("/api/images/upload", fields, e.File.Name, e.File.ContentType, ms.ToArray());
         if (!resp.IsSuccess || resp.Data is null) { _error = resp.Error; return; }
-        AddLibraryImageToCanvas(resp.Data);
+        await AddLibraryImageToCanvasAsync(resp.Data);
     }
 
     private async Task SaveCanvasLayoutAsync()
@@ -1379,6 +2207,7 @@ else
             });
             if (!resp.IsSuccess) { _error = resp.Error; return; }
             await RefreshTabDataAsync();
+            await UpdateCanvasDirtyGuardAsync();
             _notice = "Canvas layout saved.";
         }
         finally { _saving = false; }
@@ -1394,15 +2223,6 @@ else
         _notice = $"Mood board PDF '{resp.Data.FileName}' saved and downloading.";
     }
 
-    private void UpdateEl(Guid id, Func<MoodBoardElementDto, MoodBoardElementDto> mutator)
-    {
-        var idx = _canvasElements.FindIndex(x => x.Id == id);
-        if (idx >= 0) _canvasElements[idx] = mutator(_canvasElements[idx]);
-    }
-
-    private static double ParseDouble(object? val, double fallback)
-        => double.TryParse(val?.ToString(), out var d) ? d : fallback;
-
     // --- Quotes & Invoices ---
     private void OpenNewDocModal(FinancialDocumentType docType)
     {
@@ -1413,7 +2233,17 @@ else
         _newDocLineQty = "1";
         _newDocDiscount = "0.00";
         _newDocManualTotal = "0.00";
+        _selectedQuoteItems.Clear();
+        if (docType == FinancialDocumentType.Quote && _financialStatusLoaded)
+            foreach (var item in _lineItems)
+                if (_itemFinancialStatus.TryGetValue(item.Id, out var status) && status.DoNotQuote != true && (status.IsQuoted != true || status.IsRequoteable == true))
+                    _selectedQuoteItems.Add(item.Id);
         _showNewDocModal = true;
+    }
+
+    private void CloseNewDocModal()
+    {
+        if (!_saving) _showNewDocModal = false;
     }
 
     private async Task CreateDocumentAsync()
@@ -1426,10 +2256,12 @@ else
 
             if (_newDocMode != "TotalOnly")
             {
-                if (_newDocIncludeJobItems)
+                if ((_newDocType == FinancialDocumentType.Quote && _financialStatusLoaded) ||
+                    (_newDocType == FinancialDocumentType.Invoice && _newDocIncludeJobItems))
                 {
                     foreach (var li in _lineItems)
                     {
+                        if (_newDocType == FinancialDocumentType.Quote && !_selectedQuoteItems.Contains(li.Id)) continue;
                         lines.Add(new SaveFinancialDocumentLineInput
                         {
                             LineSourceType = FinancialLineSourceType.JobLineItem,
@@ -1501,16 +2333,103 @@ else
 
     private async Task IssueDocumentAsync(FinancialDocumentDto doc)
     {
+        if (_saving) return;
+        bool confirmed;
+        try { confirmed = await JS.InvokeAsync<bool>("confirm", $"Generate and issue {doc.DocumentNumber}? Linked items will be marked as {(doc.DocumentType == FinancialDocumentType.Quote ? "quoted" : "invoiced")}."); }
+        catch (JSDisconnectedException) { return; }
+        if (!confirmed) return;
         _error = null;
+        _saving = true;
+        var jobAcquired = false;
+        EditLockStatusDto? documentLease = null;
         var lockRecType = doc.DocumentType == FinancialDocumentType.Quote ? LockableRecordType.Quote : LockableRecordType.Invoice;
-        var lResp = await Api.PostAsync<EditLockStatusDto>("/api/locks/modify", new EditLockActionRequest { RecordType = lockRecType, RecordId = doc.Id });
-        if (!lResp.IsSuccess || lResp.Data is null || !lResp.Data.IsHeldByCurrentSession) { _error = lResp.Error; return; }
+        try
+        {
+            if (doc.Lines.Any(l => l.LineSourceType == FinancialLineSourceType.JobLineItem))
+            {
+                var jobStatus = await Api.GetAsync<EditLockStatusDto>($"/api/locks/Job/{JobId}");
+                if (!jobStatus.IsSuccess || jobStatus.Data is null) { _error = jobStatus.Error; return; }
+                _lockStatus = jobStatus.Data;
+                if (!_lockStatus.IsHeldByCurrentSession && !_lockStatus.IsCurrentSessionQueued)
+                {
+                    await RequestModifyAsync();
+                    jobAcquired = _lockStatus?.IsHeldByCurrentSession == true;
+                }
+                if (_lockStatus?.IsHeldByCurrentSession != true)
+                {
+                    _error ??= new ApiErrorResponse { Code = "LAV-LOCK-001", Message = "The job is not available for editing yet.", PossibleCause = "Wait for your turn in the edit queue.", CorrelationId = "ui" };
+                    return;
+                }
+            }
+            var lResp = await Api.PostAsync<EditLockStatusDto>("/api/locks/modify", new EditLockActionRequest { RecordType = lockRecType, RecordId = doc.Id });
+            if (!lResp.IsSuccess || lResp.Data is null || !lResp.Data.IsHeldByCurrentSession)
+            {
+                _error = lResp.Error ?? new ApiErrorResponse { Code = "LAV-LOCK-001", Message = "The document is not available for editing yet.", PossibleCause = "Wait for your turn in the edit queue.", CorrelationId = "ui" };
+                return;
+            }
+            documentLease = lResp.Data;
+            var resp = await Api.PostAsync<FinancialDocumentDto>($"/api/documents/{doc.Id}/issue?token={Uri.EscapeDataString(doc.ConcurrencyToken)}&leaseId={documentLease.LeaseId}&fencingVersion={documentLease.FencingVersion}&jobLeaseId={_lockStatus?.LeaseId}&jobFencingVersion={_lockStatus?.FencingVersion}");
+            if (!resp.IsSuccess) { _error = resp.Error; return; }
+            await RefreshTabDataAsync();
+            _notice = $"Issued {doc.DocumentNumber} with immutable Word and PDF snapshots.";
+        }
+        finally
+        {
+            try
+            {
+                try
+                {
+                    if (documentLease is not null)
+                    {
+                        var released = await Api.PostAsync<EditLockStatusDto>("/api/locks/release", new EditLockActionRequest { RecordType = lockRecType, RecordId = doc.Id, LeaseId = documentLease.LeaseId, FencingVersion = documentLease.FencingVersion });
+                        if (!released.IsSuccess) _error ??= released.Error;
+                    }
+                }
+                finally { if (jobAcquired) await ReleaseOwnedJobLeaseAsync(); }
+            }
+            finally { _saving = false; }
+        }
+    }
 
-        var resp = await Api.PostAsync<FinancialDocumentDto>($"/api/documents/{doc.Id}/issue?token={Uri.EscapeDataString(doc.ConcurrencyToken)}&leaseId={lResp.Data.LeaseId}&fencingVersion={lResp.Data.FencingVersion}");
-        await Api.PostAsync<EditLockStatusDto>("/api/locks/release", new EditLockActionRequest { RecordType = lockRecType, RecordId = doc.Id, LeaseId = lResp.Data.LeaseId, FencingVersion = lResp.Data.FencingVersion });
-        if (!resp.IsSuccess) { _error = resp.Error; return; }
-        await RefreshTabDataAsync();
-        _notice = $"Issued {doc.DocumentNumber} with immutable Word and PDF snapshots.";
+    private async Task MarkInvoicePaidAsync(FinancialDocumentDto doc)
+    {
+        if (_saving) return;
+        bool confirmed;
+        try { confirmed = await JS.InvokeAsync<bool>("confirm", $"Mark invoice {doc.DocumentNumber} as paid?"); }
+        catch (JSDisconnectedException) { return; }
+        if (!confirmed) return;
+        _saving = true;
+        _error = null;
+        EditLockStatusDto? lease = null;
+        try
+        {
+            var lockResponse = await Api.PostAsync<EditLockStatusDto>("/api/locks/modify", new EditLockActionRequest { RecordType = LockableRecordType.Invoice, RecordId = doc.Id });
+            if (!lockResponse.IsSuccess || lockResponse.Data is null || !lockResponse.Data.IsHeldByCurrentSession)
+            {
+                _error = lockResponse.Error ?? new ApiErrorResponse { Code = "LAV-LOCK-001", Message = "The invoice is not available for editing yet.", PossibleCause = "Wait for your turn in the edit queue.", CorrelationId = "ui" };
+                return;
+            }
+            lease = lockResponse.Data;
+            var response = await Api.PostAsync<FinancialDocumentDto>($"/api/documents/{doc.Id}/paid", new MarkInvoicePaidRequest
+            {
+                ConcurrencyToken = doc.ConcurrencyToken, LeaseId = lease.LeaseId, FencingVersion = lease.FencingVersion
+            });
+            if (!response.IsSuccess) { _error = response.Error; return; }
+            await RefreshTabDataAsync();
+            _notice = $"Marked {doc.DocumentNumber} as paid.";
+        }
+        finally
+        {
+            try
+            {
+                if (lease is not null)
+                {
+                    var released = await Api.PostAsync<EditLockStatusDto>("/api/locks/release", new EditLockActionRequest { RecordType = LockableRecordType.Invoice, RecordId = doc.Id, LeaseId = lease.LeaseId, FencingVersion = lease.FencingVersion });
+                    if (!released.IsSuccess) _error ??= released.Error;
+                }
+            }
+            finally { _saving = false; }
+        }
     }
 
     // --- Procurement & Receipts ---
@@ -1635,6 +2554,14 @@ else
         catch (JSDisconnectedException) { }
     }
 
-    public ValueTask DisposeAsync() =>
-        _showReceiptModal ? new ValueTask(ResetReceiptCameraAsync()) : ValueTask.CompletedTask;
+    public async ValueTask DisposeAsync()
+    {
+        if (_showReceiptModal)
+        {
+            await ResetReceiptCameraAsync();
+        }
+        try { await JS.InvokeVoidAsync("lavariInterop.setDirtyGuard", false); }
+        catch (JSDisconnectedException) { }
+        catch (TaskCanceledException) { }
+    }
 }

@@ -36,7 +36,8 @@ public enum ImageAssociationType
     Job = 2,
     Product = 3,
     MoodBoard = 4,
-    Receipt = 5
+    Receipt = 5,
+    JobLineItem = 6
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]

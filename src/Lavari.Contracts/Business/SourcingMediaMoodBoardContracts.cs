@@ -41,6 +41,7 @@ public sealed record ProductDto
 {
     public required Guid Id { get; init; }
     public required string Name { get; init; }
+    public Guid? SupplierId { get; init; }
     public string? SupplierName { get; init; }
     public string? SupplierUrl { get; init; }
     public string? Description { get; init; }
@@ -97,6 +98,7 @@ public sealed record JobLineItemDto
     public string? Description { get; init; }
     public string? RoomOrArea { get; init; }
     public string? SourceUrl { get; init; }
+    public string? Sku { get; init; }
     public required IReadOnlyList<ProductAttributeDto> SelectedAttributes { get; init; }
     public string? RequirementsNote { get; init; }
     public required long QuantityMilli { get; init; }
@@ -106,6 +108,7 @@ public sealed record JobLineItemDto
     public required long RrpCents { get; init; }
     public required long UnitSellPriceCents { get; init; }
     public Guid? ImageAssetId { get; init; }
+    public IReadOnlyList<Guid> ImageAssetIds { get; init; } = [];
     public string? Notes { get; init; }
     public required int SortOrder { get; init; }
     public required string ConcurrencyToken { get; init; }
@@ -120,6 +123,7 @@ public sealed record UpsertJobLineItemRequest
     public string? Description { get; init; }
     public string? RoomOrArea { get; init; }
     public string? SourceUrl { get; init; }
+    public string? Sku { get; init; }
     public IReadOnlyList<ProductAttributeDto> SelectedAttributes { get; init; } = [];
     public string? RequirementsNote { get; init; }
     public long QuantityMilli { get; init; } = 1000;
@@ -129,8 +133,32 @@ public sealed record UpsertJobLineItemRequest
     public long RrpCents { get; init; }
     public long UnitSellPriceCents { get; init; }
     public Guid? ImageAssetId { get; init; }
+    public IReadOnlyList<string> SourceImageUrls { get; init; } = [];
     public string? Notes { get; init; }
     public int SortOrder { get; init; }
+    public string? ConcurrencyToken { get; init; }
+    public Guid? LeaseId { get; init; }
+    public long? FencingVersion { get; init; }
+}
+
+public sealed record LineItemProcurementDto
+{
+    public required Guid JobLineItemId { get; init; }
+    public required bool IsProcured { get; init; }
+    public string? ProcurementNotes { get; init; }
+    public required bool IsUnavailable { get; init; }
+    public string? UnavailableReason { get; init; }
+    public DateOnly? EstimatedArrivalDate { get; init; }
+    public required string ConcurrencyToken { get; init; }
+}
+
+public sealed record UpdateLineItemProcurementRequest
+{
+    public bool IsProcured { get; init; }
+    public string? ProcurementNotes { get; init; }
+    public bool IsUnavailable { get; init; }
+    public string? UnavailableReason { get; init; }
+    public DateOnly? EstimatedArrivalDate { get; init; }
     public string? ConcurrencyToken { get; init; }
     public Guid? LeaseId { get; init; }
     public long? FencingVersion { get; init; }
@@ -146,6 +174,7 @@ public sealed record ImageAssociationDto
     public Guid? ProductId { get; init; }
     public Guid? MoodBoardId { get; init; }
     public Guid? ReceiptId { get; init; }
+    public Guid? JobLineItemId { get; init; }
     public required ImageAssociationType AssociationType { get; init; }
 }
 
@@ -181,6 +210,67 @@ public sealed record ImageLibraryFilterRequest
     public bool SortDescending { get; init; } = true;
 }
 
+public static class MoodBoardTypography
+{
+    public const string Sans = "Sans";
+    public const string Serif = "Serif";
+    public const string Display = "Display";
+    public const string Mono = "Mono";
+
+    public const string AlignLeft = "left";
+    public const string AlignCenter = "center";
+    public const string AlignRight = "right";
+    public const string AlignJustify = "justify";
+
+    public static readonly IReadOnlyList<string> FontFamilies = [Sans, Serif, Display, Mono];
+    public static readonly IReadOnlyList<string> TextAlignments = [AlignLeft, AlignCenter, AlignRight, AlignJustify];
+
+    public static bool IsSupportedFontFamily(string? value)
+        => value is Sans or Serif or Display or Mono;
+
+    public static bool IsSupportedTextAlign(string? value)
+        => value is AlignLeft or AlignCenter or AlignRight or AlignJustify;
+
+    public static bool IsValidHexColor(string? value)
+    {
+        if (string.IsNullOrEmpty(value) || value[0] != '#' || (value.Length != 7 && value.Length != 9))
+        {
+            return false;
+        }
+
+        for (var i = 1; i < value.Length; i++)
+        {
+            if (!Uri.IsHexDigit(value[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public static string ToCssFontFamily(string? fontFamily) => fontFamily switch
+    {
+        Serif => "Georgia, 'Times New Roman', serif",
+        Display => "'Playfair Display', Garamond, Georgia, serif",
+        Mono => "'Cascadia Code', Consolas, 'Courier New', monospace",
+        _ => "'Segoe UI', Inter, system-ui, -apple-system, sans-serif"
+    };
+}
+
+public sealed record MoodBoardTextRunDto
+{
+    public required string Text { get; init; }
+    public bool Bold { get; init; }
+    public bool Italic { get; init; }
+    public bool Underline { get; init; }
+    public bool Strikethrough { get; init; }
+    public int? FontSizePx { get; init; }
+    public string? FontFamily { get; init; }
+    public string? TextColorHex { get; init; }
+    public string? HighlightColorHex { get; init; }
+}
+
 public sealed record MoodBoardElementDto
 {
     public required Guid Id { get; init; }
@@ -196,6 +286,21 @@ public sealed record MoodBoardElementDto
     public required int ZIndex { get; init; }
     public string? Caption { get; init; }
     public Guid? SourceJobLineItemId { get; init; }
+    public double RotationDeg { get; init; }
+    public double CropX { get; init; }
+    public double CropY { get; init; }
+    public double CropWidth { get; init; } = 1.0;
+    public double CropHeight { get; init; } = 1.0;
+    public string FontFamily { get; init; } = MoodBoardTypography.Sans;
+    public bool IsBold { get; init; }
+    public bool IsItalic { get; init; }
+    public bool IsUnderline { get; init; }
+    public bool IsStrikethrough { get; init; }
+    public string? HighlightColorHex { get; init; }
+    public string? BackgroundColorHex { get; init; }
+    public string TextAlign { get; init; } = MoodBoardTypography.AlignLeft;
+    public double LineHeight { get; init; } = 1.35;
+    public IReadOnlyList<MoodBoardTextRunDto>? RichTextRuns { get; init; }
 }
 
 public sealed record MoodBoardBrandingDto

@@ -14,6 +14,8 @@ dependency until the scheduler decision is resolved.
 
 ## Running locally
 
+On Windows, run `run.bat` from the repository root. It starts the Aspire AppHost:
+
 ```powershell
 dotnet run --project src\Lavari.AppHost\Lavari.AppHost.csproj
 ```
@@ -21,6 +23,22 @@ dotnet run --project src\Lavari.AppHost\Lavari.AppHost.csproj
 Development startup seeds three sample clients with 1, 2 and 6 folders,
 respectively; the first two have one job per folder, and the third has four.
 Legacy duplicate sample clients are soft-deleted with their audit history kept.
+
+Use **Suppliers** to maintain global addresses, multiple contacts and their
+details, website links and notes. Open a supplier and choose **Link product**
+to associate existing catalog products; linking does not replace a product's
+existing supplier name or URL. Deleting a supplier preserves these links for
+restoration. An administrator must grant the Suppliers module separately to
+existing non-Full Access roles; linking also requires Product Catalog Alter.
+New products, and unlinked products whose source URL is changed, are linked
+automatically when the URL matches exactly one active supplier's website host
+and path and the editor can read suppliers.
+Use **Find URL matches** to review and link older, unlinked products. Matches
+can be ambiguous on shared websites, so check the URLs before linking. You
+can link individual matches or confirm linking all matches shown on a page.
+Do not store supplier credentials, access tokens or session information in
+supplier details. The supplier migration rebuilds the SQLite Products table;
+back up the database first and follow the migration recovery plan if interrupted.
 
 For receipt capture, open **Procurement & Receipts → Capture / Upload Receipt
 → Open camera** and allow camera access. Use HTTPS when testing from a
@@ -49,9 +67,10 @@ your password.
 Select a client and job. On a supplier page, open the companion and choose
 **Capture visible page HTML**. It snapshots rendered page content from the
 current browser tab (including the signed-in view), excluding hidden content,
-scripts, forms and field values; it does not send browser cookies or
-credentials. Review the captured HTML and URL, remove any private or unrelated
-information, then confirm before processing. Sensitive URL query parameters
+scripts, arbitrary form values and credentials; only visibly selected product
+options (such as size, material or frame) are included. It does not send browser
+cookies or credentials. Review the captured HTML and URL, remove any private or
+unrelated information, then confirm before processing. Sensitive URL query parameters
 and fragments are stripped while ordinary product/variant parameters are
 retained; add product-specific requirements separately.
 Review the suggested fields, then explicitly add the line item. Alternatively,
@@ -73,6 +92,8 @@ to send the captured page content and prompt to Google. The API returns a review
 draft; suggestions fill only empty fields (and the default zero RRP), so check
 all values and the currency before saving. Without Gemini access, processing
 uses local heuristic suggestions. Manual entry remains available either way.
+SKU is kept in its own line-item field; selected product options and
+prompt-specific fields remain editable attributes.
 
 Supplier capture is also available under **Product Catalog → Capture
 Supplier Page** in Lavari. Captured drafts do not automatically become job

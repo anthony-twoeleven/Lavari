@@ -101,7 +101,7 @@ public sealed class ImageLibraryService : IImageLibraryService
         return new PagedResult<ImageAssetDto> { Items = items, TotalCount = total, Page = page, PageSize = pageSize };
     }
 
-    public async Task<ImageAssetDto> UploadAsync(
+    public Task<ImageAssetDto> UploadAsync(
         string title,
         string? description,
         string? sourceProvenance,
@@ -114,6 +114,41 @@ public sealed class ImageLibraryService : IImageLibraryService
         ReadOnlyMemory<byte> rawBytes,
         string? declaredContentType,
         CancellationToken ct = default)
+        => UploadCoreAsync(
+            title, description, sourceProvenance, rightsConfirmed, isGlobalLibrary,
+            clientId, jobId, productId, moodBoardId, null, rawBytes, declaredContentType, ct);
+
+    public Task<ImageAssetDto> UploadForLineItemAsync(
+        string title,
+        string? description,
+        string? sourceProvenance,
+        bool rightsConfirmed,
+        bool isGlobalLibrary,
+        Guid? clientId,
+        Guid jobId,
+        Guid? productId,
+        Guid jobLineItemId,
+        ReadOnlyMemory<byte> rawBytes,
+        string? declaredContentType,
+        CancellationToken ct = default)
+        => UploadCoreAsync(
+            title, description, sourceProvenance, rightsConfirmed, isGlobalLibrary,
+            clientId, jobId, productId, null, jobLineItemId, rawBytes, declaredContentType, ct);
+
+    private async Task<ImageAssetDto> UploadCoreAsync(
+        string title,
+        string? description,
+        string? sourceProvenance,
+        bool rightsConfirmed,
+        bool isGlobalLibrary,
+        Guid? clientId,
+        Guid? jobId,
+        Guid? productId,
+        Guid? moodBoardId,
+        Guid? jobLineItemId,
+        ReadOnlyMemory<byte> rawBytes,
+        string? declaredContentType,
+        CancellationToken ct)
     {
         _permissions.Require(ModuleKeys.ImageLibrary, AccessLevel.Alter);
         if (string.IsNullOrWhiteSpace(title))
@@ -121,9 +156,9 @@ public sealed class ImageLibraryService : IImageLibraryService
             throw new ValidationServiceException("Image title is required.");
         }
 
-        var (resolvedClientId, resolvedJobId) = await ValidateLinksAsync(clientId, jobId, productId, moodBoardId, ct);
+        var (resolvedClientId, resolvedJobId) = await ValidateLinksAsync(clientId, jobId, productId, moodBoardId, jobLineItemId, ct);
 
-        // Process and enforce 1080p aspect-preserving bound BEFORE writing to disk. Oversized original is never retained!
+        // Validate, orient, strip metadata, retain full-size image, and generate a crisp thumbnail.
         var processed = _processor.ProcessForStorage(rawBytes.Span, declaredContentType);
 
         var mainKey = await _fileStore.SaveAsync("images", processed.Extension, processed.ProcessedBytes, ct);
@@ -132,7 +167,7 @@ public sealed class ImageLibraryService : IImageLibraryService
         ImageAssociationEntity? association = null;
         try
         {
-            thumbKey = await _fileStore.SaveAsync("thumbs", ".jpg", processed.ThumbnailBytes, ct);
+            thumbKey = await _fileStore.SaveAsync("thumbs", processed.ThumbnailExtension, processed.ThumbnailBytes, ct);
 
             var actorId = _actor.ActorId ?? throw new UnauthorizedServiceException();
             asset = new ImageAssetEntity
@@ -153,7 +188,7 @@ public sealed class ImageLibraryService : IImageLibraryService
                 UploadedByUserId = actorId,
                 IsGlobalLibrary = isGlobalLibrary
             };
-            if (resolvedClientId.HasValue || resolvedJobId.HasValue || productId.HasValue || moodBoardId.HasValue)
+            if (resolvedClientId.HasValue || resolvedJobId.HasValue || productId.HasValue || moodBoardId.HasValue || jobLineItemId.HasValue)
             {
                 association = new ImageAssociationEntity
                 {
@@ -163,7 +198,12 @@ public sealed class ImageLibraryService : IImageLibraryService
                     JobId = resolvedJobId,
                     ProductId = productId,
                     MoodBoardId = moodBoardId,
-                    AssociationType = moodBoardId.HasValue ? ImageAssociationType.MoodBoard : productId.HasValue ? ImageAssociationType.Product : resolvedJobId.HasValue ? ImageAssociationType.Job : ImageAssociationType.Client
+                    JobLineItemId = jobLineItemId,
+                    AssociationType = jobLineItemId.HasValue ? ImageAssociationType.JobLineItem
+                        : moodBoardId.HasValue ? ImageAssociationType.MoodBoard
+                        : productId.HasValue ? ImageAssociationType.Product
+                        : resolvedJobId.HasValue ? ImageAssociationType.Job
+                        : ImageAssociationType.Client
                 };
             }
         }
@@ -197,7 +237,7 @@ public sealed class ImageLibraryService : IImageLibraryService
             (associationType == ImageAssociationType.Job && jobId is null) ||
             (associationType == ImageAssociationType.Product && productId is null))
             throw new ValidationServiceException("Select a valid image association and its related record.");
-        var (resolvedClientId, resolvedJobId) = await ValidateLinksAsync(clientId, jobId, productId, null, ct);
+        var (resolvedClientId, resolvedJobId) = await ValidateLinksAsync(clientId, jobId, productId, null, null, ct);
 
         _db.ImageAssociations.Add(new ImageAssociationEntity
         {
@@ -214,14 +254,60 @@ public sealed class ImageLibraryService : IImageLibraryService
         return MapAsset(loaded, false, null, null);
     }
 
+    public async Task<ImageAssetDto> AddLineItemAssociationAsync(
+        Guid imageAssetId,
+        Guid? clientId,
+        Guid jobId,
+        Guid? productId,
+        Guid jobLineItemId,
+        CancellationToken ct = default)
+    {
+        _permissions.Require(ModuleKeys.ImageLibrary, AccessLevel.Alter);
+        var asset = await VisibleImages().FirstOrDefaultAsync(x => x.Id == imageAssetId, ct)
+            ?? throw new NotFoundServiceException("Image asset not found.");
+
+        var (resolvedClientId, resolvedJobId) = await ValidateLinksAsync(clientId, jobId, productId, null, jobLineItemId, ct);
+
+        var alreadyExists = await _db.ImageAssociations.AsNoTracking()
+            .AnyAsync(a => a.ImageAssetId == asset.Id && a.JobLineItemId == jobLineItemId, ct);
+        if (!alreadyExists)
+        {
+            _db.ImageAssociations.Add(new ImageAssociationEntity
+            {
+                Id = _ids.NewId(),
+                ImageAssetId = asset.Id,
+                ClientId = resolvedClientId,
+                JobId = resolvedJobId,
+                ProductId = productId,
+                JobLineItemId = jobLineItemId,
+                AssociationType = ImageAssociationType.JobLineItem
+            });
+            await _db.SaveChangesAsync(ct);
+        }
+
+        var loaded = await _db.ImageAssets.AsNoTracking().Include(x => x.Associations).FirstAsync(x => x.Id == imageAssetId, ct);
+        return MapAsset(loaded, false, null, null);
+    }
+
     private async Task<(Guid? ClientId, Guid? JobId)> ValidateLinksAsync(
-        Guid? clientId, Guid? jobId, Guid? productId, Guid? moodBoardId, CancellationToken ct)
+        Guid? clientId, Guid? jobId, Guid? productId, Guid? moodBoardId, Guid? jobLineItemId, CancellationToken ct)
     {
         if (productId.HasValue)
         {
             _permissions.Require(ModuleKeys.ProductCatalog, AccessLevel.Read);
             if (!await _db.Products.AnyAsync(p => p.Id == productId.Value, ct))
                 throw new NotFoundServiceException("Associated product not found.");
+        }
+
+        if (jobLineItemId.HasValue)
+        {
+            _permissions.Require(ModuleKeys.JobLineItems, AccessLevel.Read);
+            var lineItem = await _db.JobLineItems.AsNoTracking()
+                .Where(l => l.Id == jobLineItemId.Value).Select(l => new { l.JobId }).FirstOrDefaultAsync(ct)
+                ?? throw new NotFoundServiceException("Associated job line item not found.");
+            if (jobId.HasValue && jobId.Value != lineItem.JobId)
+                throw new ValidationServiceException("The selected line item does not belong to the selected job.");
+            jobId = lineItem.JobId;
         }
 
         if (moodBoardId.HasValue)
@@ -265,8 +351,16 @@ public sealed class ImageLibraryService : IImageLibraryService
 
         var key = thumbnail ? asset.ThumbnailStorageKey : asset.StorageKey;
         var bytes = await _fileStore.ReadAsync(key, ct);
-        return (bytes, thumbnail ? "image/jpeg" : asset.ContentType);
+        return (bytes, thumbnail ? ContentTypeForThumbnailKey(key) : asset.ContentType);
     }
+
+    private static string ContentTypeForThumbnailKey(string storageKey)
+        => Path.GetExtension(storageKey).ToLowerInvariant() switch
+        {
+            ".webp" => "image/webp",
+            ".png" => "image/png",
+            _ => "image/jpeg"
+        };
 
     private IQueryable<ImageAssetEntity> VisibleImages(bool includeDeleted = false)
     {
@@ -297,19 +391,23 @@ public sealed class ImageLibraryService : IImageLibraryService
             .Where(image => !associations.Any(a => a.ImageAssetId == image.Id && (
                 (a.AssociationType != ImageAssociationType.Library && a.AssociationType != ImageAssociationType.Client &&
                  a.AssociationType != ImageAssociationType.Job && a.AssociationType != ImageAssociationType.Product &&
-                 a.AssociationType != ImageAssociationType.MoodBoard && a.AssociationType != ImageAssociationType.Receipt) ||
+                 a.AssociationType != ImageAssociationType.MoodBoard && a.AssociationType != ImageAssociationType.Receipt &&
+                 a.AssociationType != ImageAssociationType.JobLineItem) ||
                 (a.AssociationType == ImageAssociationType.Client && a.ClientId == null) ||
                 (a.AssociationType == ImageAssociationType.Job && a.JobId == null) ||
                 (a.AssociationType == ImageAssociationType.Product && a.ProductId == null) ||
                 (a.AssociationType == ImageAssociationType.MoodBoard && a.MoodBoardId == null) ||
                 (a.AssociationType == ImageAssociationType.Receipt && a.ReceiptId == null) ||
+                (a.AssociationType == ImageAssociationType.JobLineItem && a.JobLineItemId == null) ||
                 (a.ClientId != null && !clients.Any(c => c.Id == a.ClientId)) ||
                 (a.JobId != null && !jobs.Any(j => j.Id == a.JobId && (a.ClientId == null || j.ClientId == a.ClientId))) ||
                 (a.ProductId != null && !products.Any(p => p.Id == a.ProductId)) ||
                 (a.MoodBoardId != null && !boards.Any(b => b.Id == a.MoodBoardId && (a.JobId == null || b.JobId == a.JobId) &&
                     jobs.Any(j => j.Id == b.JobId && (a.ClientId == null || j.ClientId == a.ClientId)))) ||
                 (a.ReceiptId != null && !receipts.Any(r => r.Id == a.ReceiptId && (a.JobId == null || r.JobId == a.JobId) &&
-                    jobs.Any(j => j.Id == r.JobId && (a.ClientId == null || j.ClientId == a.ClientId)))))))
+                    jobs.Any(j => j.Id == r.JobId && (a.ClientId == null || j.ClientId == a.ClientId)))) ||
+                (a.JobLineItemId != null && !lines.Any(l => l.Id == a.JobLineItemId && (a.JobId == null || l.JobId == a.JobId) &&
+                    jobs.Any(j => j.Id == l.JobId && (a.ClientId == null || j.ClientId == a.ClientId)))))))
             .Where(image => !variants.Any(v => v.ImageAssetId == image.Id && !products.Any(p => p.Id == v.ProductId)))
             .Where(image => !lines.Any(l => l.ImageAssetId == image.Id && !jobs.Any(j => j.Id == l.JobId)))
             .Where(image => !allReceipts.Any(r => r.ImageAssetId == image.Id && !jobs.Any(j => j.Id == r.JobId)))
@@ -320,7 +418,7 @@ public sealed class ImageLibraryService : IImageLibraryService
             query = query.Where(image => !associations.Any(a => a.ImageAssetId == image.Id && a.ClientId != null));
         if (!_permissions.Has(ModuleKeys.Clients, AccessLevel.Read) || !_permissions.Has(ModuleKeys.Jobs, AccessLevel.Read))
             query = query.Where(image =>
-                !associations.Any(a => a.ImageAssetId == image.Id && (a.JobId != null || a.MoodBoardId != null || a.ReceiptId != null)) &&
+                !associations.Any(a => a.ImageAssetId == image.Id && (a.JobId != null || a.MoodBoardId != null || a.ReceiptId != null || a.JobLineItemId != null)) &&
                 !lines.Any(l => l.ImageAssetId == image.Id) &&
                 !allReceipts.Any(r => r.ImageAssetId == image.Id) &&
                 !elements.Any(e => e.ImageAssetId == image.Id));
@@ -329,7 +427,8 @@ public sealed class ImageLibraryService : IImageLibraryService
                 !products.Any(p => p.PrimaryImageAssetId == image.Id) &&
                 !variants.Any(v => v.ImageAssetId == image.Id));
         if (!_permissions.Has(ModuleKeys.JobLineItems, AccessLevel.Read))
-            query = query.Where(image => !lines.Any(l => l.ImageAssetId == image.Id));
+            query = query.Where(image => !associations.Any(a => a.ImageAssetId == image.Id && a.JobLineItemId != null) &&
+                !lines.Any(l => l.ImageAssetId == image.Id));
         if (!_permissions.Has(ModuleKeys.Receipts, AccessLevel.Read))
             query = query.Where(image => !associations.Any(a => a.ImageAssetId == image.Id && a.ReceiptId != null) &&
                 !allReceipts.Any(r => r.ImageAssetId == image.Id));
@@ -355,6 +454,7 @@ public sealed class ImageLibraryService : IImageLibraryService
         var inUse = await _db.MoodBoardElements.AnyAsync(e => e.ImageAssetId == imageAssetId, ct)
             || await _db.Receipts.AnyAsync(r => r.ImageAssetId == imageAssetId, ct)
             || await _db.JobLineItems.AnyAsync(l => l.ImageAssetId == imageAssetId, ct)
+            || await _db.ImageAssociations.AnyAsync(a => a.ImageAssetId == imageAssetId && a.JobLineItemId != null && _db.JobLineItems.Any(l => l.Id == a.JobLineItemId), ct)
             || await _db.Products.AnyAsync(p => p.PrimaryImageAssetId == imageAssetId, ct)
             || await _db.ProductVariants.AnyAsync(v => v.ImageAssetId == imageAssetId, ct)
             || await _db.ImageAssets.AnyAsync(i => i.AiSourceImageAssetId == imageAssetId, ct);
@@ -420,6 +520,7 @@ public sealed class ImageLibraryService : IImageLibraryService
             ProductId = x.ProductId,
             MoodBoardId = x.MoodBoardId,
             ReceiptId = x.ReceiptId,
+            JobLineItemId = x.JobLineItemId,
             AssociationType = x.AssociationType
         }).ToArray()
     };
@@ -595,9 +696,16 @@ public sealed class MoodBoardService : IMoodBoardService
                 "This canvas was updated by another session. Review the latest version before saving your layout.");
         }
 
+        // Validate and normalize every element BEFORE mutating any tracked entities.
+        var validatedElements = new List<(Guid IncomingId, NormalizedElement Data)>(request.Elements.Count);
+        foreach (var dto in request.Elements)
+        {
+            validatedElements.Add((dto.Id, ValidateAndNormalizeElement(dto)));
+        }
+
         var now = _timeProvider.GetUtcNow();
         var actorId = _actor.ActorId?.ToString("D") ?? "system";
-        var incomingIds = request.Elements.Where(e => e.Id != Guid.Empty).Select(e => e.Id).ToHashSet();
+        var incomingIds = validatedElements.Where(e => e.IncomingId != Guid.Empty).Select(e => e.IncomingId).ToHashSet();
 
         // Soft-delete elements removed from the canvas (never deletes source products/images!)
         foreach (var existing in canvas.Elements.Where(e => !e.IsDeleted))
@@ -609,43 +717,73 @@ public sealed class MoodBoardService : IMoodBoardService
             }
         }
 
-        foreach (var dto in request.Elements)
+        foreach (var (incomingId, validated) in validatedElements)
         {
-            var match = canvas.Elements.FirstOrDefault(e => e.Id == dto.Id && !e.IsDeleted);
+            var match = canvas.Elements.FirstOrDefault(e => e.Id == incomingId && !e.IsDeleted);
             if (match is null)
             {
                 _db.MoodBoardElements.Add(new MoodBoardElementEntity
                 {
-                    Id = dto.Id == Guid.Empty ? _ids.NewId() : dto.Id,
+                    Id = incomingId == Guid.Empty ? _ids.NewId() : incomingId,
                     CanvasId = canvas.Id,
-                    ElementType = dto.ElementType,
-                    ImageAssetId = dto.ImageAssetId,
-                    TextContent = dto.TextContent,
-                    FontSizePx = Math.Clamp(dto.FontSizePx, 8, 160),
-                    TextColorHex = string.IsNullOrWhiteSpace(dto.TextColorHex) ? "#1F1B16" : dto.TextColorHex,
-                    X = dto.X,
-                    Y = dto.Y,
-                    Width = Math.Max(20, dto.Width),
-                    Height = Math.Max(20, dto.Height),
-                    ZIndex = dto.ZIndex,
-                    Caption = dto.Caption,
-                    SourceJobLineItemId = dto.SourceJobLineItemId
+                    ElementType = validated.ElementType,
+                    ImageAssetId = validated.ImageAssetId,
+                    TextContent = validated.TextContent,
+                    FontSizePx = validated.FontSizePx,
+                    TextColorHex = validated.TextColorHex,
+                    X = validated.X,
+                    Y = validated.Y,
+                    Width = validated.Width,
+                    Height = validated.Height,
+                    ZIndex = validated.ZIndex,
+                    Caption = validated.Caption,
+                    SourceJobLineItemId = validated.SourceJobLineItemId,
+                    RotationDeg = validated.RotationDeg,
+                    CropX = validated.CropX,
+                    CropY = validated.CropY,
+                    CropWidth = validated.CropWidth,
+                    CropHeight = validated.CropHeight,
+                    FontFamily = validated.FontFamily,
+                    IsBold = validated.IsBold,
+                    IsItalic = validated.IsItalic,
+                    IsUnderline = validated.IsUnderline,
+                    IsStrikethrough = validated.IsStrikethrough,
+                    HighlightColorHex = validated.HighlightColorHex,
+                    BackgroundColorHex = validated.BackgroundColorHex,
+                    TextAlign = validated.TextAlign,
+                    LineHeight = validated.LineHeight,
+                    RichTextJson = validated.RichTextJson
                 });
             }
             else
             {
-                match.ElementType = dto.ElementType;
-                match.ImageAssetId = dto.ImageAssetId;
-                match.TextContent = dto.TextContent;
-                match.FontSizePx = Math.Clamp(dto.FontSizePx, 8, 160);
-                match.TextColorHex = string.IsNullOrWhiteSpace(dto.TextColorHex) ? "#1F1B16" : dto.TextColorHex;
-                match.X = dto.X;
-                match.Y = dto.Y;
-                match.Width = Math.Max(20, dto.Width);
-                match.Height = Math.Max(20, dto.Height);
-                match.ZIndex = dto.ZIndex;
-                match.Caption = dto.Caption;
-                match.SourceJobLineItemId = dto.SourceJobLineItemId;
+                match.ElementType = validated.ElementType;
+                match.ImageAssetId = validated.ImageAssetId;
+                match.TextContent = validated.TextContent;
+                match.FontSizePx = validated.FontSizePx;
+                match.TextColorHex = validated.TextColorHex;
+                match.X = validated.X;
+                match.Y = validated.Y;
+                match.Width = validated.Width;
+                match.Height = validated.Height;
+                match.ZIndex = validated.ZIndex;
+                match.Caption = validated.Caption;
+                match.SourceJobLineItemId = validated.SourceJobLineItemId;
+                match.RotationDeg = validated.RotationDeg;
+                match.CropX = validated.CropX;
+                match.CropY = validated.CropY;
+                match.CropWidth = validated.CropWidth;
+                match.CropHeight = validated.CropHeight;
+                match.FontFamily = validated.FontFamily;
+                match.IsBold = validated.IsBold;
+                match.IsItalic = validated.IsItalic;
+                match.IsUnderline = validated.IsUnderline;
+                match.IsStrikethrough = validated.IsStrikethrough;
+                match.HighlightColorHex = validated.HighlightColorHex;
+                match.BackgroundColorHex = validated.BackgroundColorHex;
+                match.TextAlign = validated.TextAlign;
+                match.LineHeight = validated.LineHeight;
+                match.RichTextJson = validated.RichTextJson;
             }
         }
 
@@ -829,8 +967,241 @@ public sealed class MoodBoardService : IMoodBoardService
                 Height = e.Height,
                 ZIndex = e.ZIndex,
                 Caption = e.Caption,
-                SourceJobLineItemId = e.SourceJobLineItemId
+                SourceJobLineItemId = e.SourceJobLineItemId,
+                RotationDeg = e.RotationDeg,
+                CropX = e.CropX,
+                CropY = e.CropY,
+                CropWidth = e.CropWidth <= 0 ? 1.0 : e.CropWidth,
+                CropHeight = e.CropHeight <= 0 ? 1.0 : e.CropHeight,
+                FontFamily = MoodBoardTypography.IsSupportedFontFamily(e.FontFamily) ? e.FontFamily : MoodBoardTypography.Sans,
+                IsBold = e.IsBold,
+                IsItalic = e.IsItalic,
+                IsUnderline = e.IsUnderline,
+                IsStrikethrough = e.IsStrikethrough,
+                HighlightColorHex = e.HighlightColorHex,
+                BackgroundColorHex = e.BackgroundColorHex,
+                TextAlign = MoodBoardTypography.IsSupportedTextAlign(e.TextAlign) ? e.TextAlign : MoodBoardTypography.AlignLeft,
+                LineHeight = e.LineHeight is >= 0.9 and <= 3.0 ? e.LineHeight : 1.35,
+                RichTextRuns = DeserializeRichTextRuns(e.RichTextJson)
             }).ToArray()
         };
+    }
+
+    private sealed record NormalizedElement(
+        MoodBoardElementType ElementType,
+        Guid? ImageAssetId,
+        string? TextContent,
+        int FontSizePx,
+        string TextColorHex,
+        double X,
+        double Y,
+        double Width,
+        double Height,
+        int ZIndex,
+        string? Caption,
+        Guid? SourceJobLineItemId,
+        double RotationDeg,
+        double CropX,
+        double CropY,
+        double CropWidth,
+        double CropHeight,
+        string FontFamily,
+        bool IsBold,
+        bool IsItalic,
+        bool IsUnderline,
+        bool IsStrikethrough,
+        string? HighlightColorHex,
+        string? BackgroundColorHex,
+        string TextAlign,
+        double LineHeight,
+        string? RichTextJson);
+
+    private static NormalizedElement ValidateAndNormalizeElement(MoodBoardElementDto dto)
+    {
+        if (!double.IsFinite(dto.X) || !double.IsFinite(dto.Y) ||
+            !double.IsFinite(dto.Width) || !double.IsFinite(dto.Height) ||
+            !double.IsFinite(dto.RotationDeg) ||
+            !double.IsFinite(dto.CropX) || !double.IsFinite(dto.CropY) ||
+            !double.IsFinite(dto.CropWidth) || !double.IsFinite(dto.CropHeight) ||
+            !double.IsFinite(dto.LineHeight))
+        {
+            throw new ValidationServiceException("Canvas element coordinates and styles must be valid finite numbers.");
+        }
+
+        if (dto.CropX < 0 || dto.CropX >= 1 || dto.CropY < 0 || dto.CropY >= 1 ||
+            dto.CropWidth < 0.05 || dto.CropWidth > 1 || dto.CropHeight < 0.05 || dto.CropHeight > 1 ||
+            dto.CropX + dto.CropWidth > 1.0001 || dto.CropY + dto.CropHeight > 1.0001)
+        {
+            throw new ValidationServiceException("Image crop bounds must stay within the image (0 to 1, minimum 5% width/height).");
+        }
+
+        var cropX = Math.Clamp(dto.CropX, 0.0, 0.95);
+        var cropY = Math.Clamp(dto.CropY, 0.0, 0.95);
+        var cropW = Math.Clamp(dto.CropWidth, 0.05, 1.0 - cropX);
+        var cropH = Math.Clamp(dto.CropHeight, 0.05, 1.0 - cropY);
+
+        var textColor = string.IsNullOrWhiteSpace(dto.TextColorHex) ? "#1F1B16" : dto.TextColorHex.Trim();
+        if (!MoodBoardTypography.IsValidHexColor(textColor))
+        {
+            throw new ValidationServiceException("Text color must be a valid hex color (for example #1F1B16).");
+        }
+
+        string? highlightColor = null;
+        if (!string.IsNullOrWhiteSpace(dto.HighlightColorHex))
+        {
+            highlightColor = dto.HighlightColorHex.Trim();
+            if (!MoodBoardTypography.IsValidHexColor(highlightColor))
+            {
+                throw new ValidationServiceException("Highlight color must be a valid hex color.");
+            }
+        }
+
+        string? backgroundColor = null;
+        if (!string.IsNullOrWhiteSpace(dto.BackgroundColorHex))
+        {
+            backgroundColor = dto.BackgroundColorHex.Trim();
+            if (!MoodBoardTypography.IsValidHexColor(backgroundColor))
+            {
+                throw new ValidationServiceException("Background color must be a valid hex color.");
+            }
+        }
+
+        var fontFamily = string.IsNullOrWhiteSpace(dto.FontFamily) ? MoodBoardTypography.Sans : dto.FontFamily.Trim();
+        if (!MoodBoardTypography.IsSupportedFontFamily(fontFamily))
+        {
+            throw new ValidationServiceException($"Unsupported font family '{fontFamily}'.");
+        }
+
+        var textAlign = string.IsNullOrWhiteSpace(dto.TextAlign) ? MoodBoardTypography.AlignLeft : dto.TextAlign.Trim().ToLowerInvariant();
+        if (!MoodBoardTypography.IsSupportedTextAlign(textAlign))
+        {
+            throw new ValidationServiceException($"Unsupported text alignment '{textAlign}'.");
+        }
+
+        var rotation = ((dto.RotationDeg % 360.0) + 360.0) % 360.0;
+        if (Math.Abs(rotation - 360.0) < 0.0001)
+        {
+            rotation = 0.0;
+        }
+
+        var textContent = dto.TextContent;
+        string? richTextJson = null;
+
+        if (dto.ElementType == MoodBoardElementType.Text && dto.RichTextRuns is { Count: > 0 } runs)
+        {
+            if (runs.Count > 500)
+            {
+                throw new ValidationServiceException("Text element has too many formatted segments (maximum 500).");
+            }
+
+            var normalizedRuns = new List<MoodBoardTextRunDto>(runs.Count);
+            var totalChars = 0;
+            foreach (var run in runs)
+            {
+                var runText = run.Text ?? string.Empty;
+                totalChars += runText.Length;
+                if (totalChars > 20_000)
+                {
+                    throw new ValidationServiceException("Text element content exceeds the 20,000 character limit.");
+                }
+
+                string? runColor = null;
+                if (!string.IsNullOrWhiteSpace(run.TextColorHex))
+                {
+                    runColor = run.TextColorHex.Trim();
+                    if (!MoodBoardTypography.IsValidHexColor(runColor))
+                    {
+                        throw new ValidationServiceException("Rich text color must be a valid hex color.");
+                    }
+                }
+
+                string? runHighlight = null;
+                if (!string.IsNullOrWhiteSpace(run.HighlightColorHex))
+                {
+                    runHighlight = run.HighlightColorHex.Trim();
+                    if (!MoodBoardTypography.IsValidHexColor(runHighlight))
+                    {
+                        throw new ValidationServiceException("Rich text highlight color must be a valid hex color.");
+                    }
+                }
+
+                string? runFont = null;
+                if (!string.IsNullOrWhiteSpace(run.FontFamily))
+                {
+                    runFont = run.FontFamily.Trim();
+                    if (!MoodBoardTypography.IsSupportedFontFamily(runFont))
+                    {
+                        throw new ValidationServiceException($"Unsupported rich text font family '{runFont}'.");
+                    }
+                }
+
+                normalizedRuns.Add(new MoodBoardTextRunDto
+                {
+                    Text = runText,
+                    Bold = run.Bold,
+                    Italic = run.Italic,
+                    Underline = run.Underline,
+                    Strikethrough = run.Strikethrough,
+                    FontSizePx = run.FontSizePx.HasValue ? Math.Clamp(run.FontSizePx.Value, 8, 160) : null,
+                    FontFamily = runFont,
+                    TextColorHex = runColor,
+                    HighlightColorHex = runHighlight
+                });
+            }
+
+            textContent = string.Concat(normalizedRuns.Select(r => r.Text));
+            richTextJson = JsonSerializer.Serialize(normalizedRuns, JsonOpts);
+        }
+        else if (textContent is { Length: > 20_000 })
+        {
+            throw new ValidationServiceException("Text element content exceeds the 20,000 character limit.");
+        }
+
+        return new NormalizedElement(
+            dto.ElementType,
+            dto.ImageAssetId,
+            textContent,
+            Math.Clamp(dto.FontSizePx, 8, 160),
+            textColor,
+            dto.X,
+            dto.Y,
+            Math.Max(20, dto.Width),
+            Math.Max(20, dto.Height),
+            dto.ZIndex,
+            dto.Caption,
+            dto.SourceJobLineItemId,
+            Math.Round(rotation, 2),
+            Math.Round(cropX, 6),
+            Math.Round(cropY, 6),
+            Math.Round(cropW, 6),
+            Math.Round(cropH, 6),
+            fontFamily,
+            dto.IsBold,
+            dto.IsItalic,
+            dto.IsUnderline,
+            dto.IsStrikethrough,
+            highlightColor,
+            backgroundColor,
+            textAlign,
+            Math.Round(Math.Clamp(dto.LineHeight, 0.9, 3.0), 2),
+            richTextJson);
+    }
+
+    private static IReadOnlyList<MoodBoardTextRunDto>? DeserializeRichTextRuns(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return null;
+        }
+
+        try
+        {
+            var runs = JsonSerializer.Deserialize<MoodBoardTextRunDto[]>(json, JsonOpts);
+            return runs is { Length: > 0 } ? runs : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 }

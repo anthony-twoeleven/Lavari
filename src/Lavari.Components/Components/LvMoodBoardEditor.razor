@@ -1,0 +1,1330 @@
+@using System.Globalization
+@using System.Text.Json
+@using Lavari.Contracts.Business
+@using Lavari.Contracts.Common
+@using Lavari.Components.State
+@using Microsoft.JSInterop
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<div class="lv-canvas-workspace">
+    <!-- Primary Canvas Action Bar -->
+    <div class="lv-row" style="justify-content:space-between;align-items:center">
+        <div class="lv-row">
+            @if (CanEdit)
+            {
+                <LvButton Variant="tonal" Small="true" OnClick="AddTextAsync">+ Add Text</LvButton>
+                <LvButton Variant="tonal" Small="true" OnClick="RequestAddImageAsync">+ Add Image (Library / Upload)</LvButton>
+            }
+            @if (IsDirty)
+            {
+                <LvBadge Tone="warning">Unsaved changes</LvBadge>
+            }
+        </div>
+        <div class="lv-row">
+            @if (CanEdit && IsDirty)
+            {
+                <LvButton Variant="outlined" Small="true" Disabled="Saving" OnClick="DiscardChangesAsync">Discard</LvButton>
+            }
+            @if (CanEdit)
+            {
+                <LvButton Small="true" Loading="Saving" Disabled="@(!IsDirty || Saving)" OnClick="SaveLayoutAsync">Save Canvas Layout</LvButton>
+            }
+        </div>
+    </div>
+
+    @if (CanEdit)
+    {
+        var sel = SelectedElement;
+        var isCropping = _croppingElementId.HasValue && CroppingElement is not null;
+        var hasSelection = sel is not null && !isCropping;
+        var contextLabel = isCropping
+            ? "Crop"
+            : sel?.ElementType switch
+            {
+                MoodBoardElementType.Image => "Image",
+                MoodBoardElementType.Text => "Text",
+                _ => "None"
+            };
+
+        <!-- Persistent Double-Row Edit Context Menu (swaps Image / Crop / Text context in Row 2 without shifting the canvas) -->
+        <div class="lv-canvas-toolbar @(isCropping ? "lv-canvas-toolbar-cropping" : "")"
+             role="toolbar"
+             aria-label="Selected element modification controls">
+            <!-- Row 1: Shared Transform, Layer & Element Actions -->
+            <div class="lv-canvas-toolbar-row">
+                <div class="lv-canvas-toolbar-group" aria-label="Selection type">
+                    <span class="lv-canvas-context-pill @(sel is not null ? "active" : "")">@contextLabel</span>
+                </div>
+
+                <!-- Layer / Z-Index Group -->
+                <div class="lv-canvas-toolbar-group" aria-label="Layer order">
+                    <button type="button" class="lv-tool-btn" title="Send to back" disabled="@(!hasSelection)" @onmousedown:preventDefault
+                            @onclick="() => ReorderSelectedAsync(LayerAction.Back)">⤓ Back</button>
+                    <button type="button" class="lv-tool-btn" title="Send backward" disabled="@(!hasSelection)" @onmousedown:preventDefault
+                            @onclick="() => ReorderSelectedAsync(LayerAction.Backward)">↓</button>
+                    <span class="lv-canvas-z-label" title="Layer Z-index">Z:@(sel is not null ? sel.ZIndex.ToString(CultureInfo.InvariantCulture) : "—")</span>
+                    <button type="button" class="lv-tool-btn" title="Bring forward" disabled="@(!hasSelection)" @onmousedown:preventDefault
+                            @onclick="() => ReorderSelectedAsync(LayerAction.Forward)">↑</button>
+                    <button type="button" class="lv-tool-btn" title="Bring to front" disabled="@(!hasSelection)" @onmousedown:preventDefault
+                            @onclick="() => ReorderSelectedAsync(LayerAction.Front)">⤒ Front</button>
+                </div>
+
+                <!-- Rotate Group -->
+                <div class="lv-canvas-toolbar-group" aria-label="Rotation">
+                    <button type="button" class="lv-tool-btn" title="Rotate 90° counter-clockwise" disabled="@(!hasSelection)" @onmousedown:preventDefault
+                            @onclick="() => RotateSelectedByAsync(-90)">↺ 90°</button>
+                    <button type="button" class="lv-tool-btn" title="Rotate 15° counter-clockwise" disabled="@(!hasSelection)" @onmousedown:preventDefault
+                            @onclick="() => RotateSelectedByAsync(-15)">-15°</button>
+                    <input class="lv-tool-number" type="number" step="1" aria-label="Rotation degrees" title="Rotation in degrees"
+                           disabled="@(!hasSelection)"
+                           value="@(sel is not null ? Math.Round(sel.RotationDeg, 1).ToString(CultureInfo.InvariantCulture) : "0")"
+                           @onchange="async e => { if (sel is not null) await SetSelectedRotationAsync(ParseDouble(e.Value, sel.RotationDeg)); }" />
+                    <span style="font-size:0.78rem">°</span>
+                    <button type="button" class="lv-tool-btn" title="Rotate 15° clockwise" disabled="@(!hasSelection)" @onmousedown:preventDefault
+                            @onclick="() => RotateSelectedByAsync(15)">+15°</button>
+                    <button type="button" class="lv-tool-btn" title="Rotate 90° clockwise" disabled="@(!hasSelection)" @onmousedown:preventDefault
+                            @onclick="() => RotateSelectedByAsync(90)">↻ 90°</button>
+                    <button type="button" class="lv-tool-btn" title="Reset rotation to 0°"
+                            disabled="@(!hasSelection || sel is null || Math.Abs(sel.RotationDeg) <= 0.05)" @onmousedown:preventDefault
+                            @onclick="() => SetSelectedRotationAsync(0)">0°</button>
+                </div>
+
+                <!-- Duplicate & Remove Group -->
+                <div class="lv-canvas-toolbar-group" aria-label="Element actions">
+                    <button type="button" class="lv-tool-btn" title="Duplicate element" disabled="@(!hasSelection)" @onmousedown:preventDefault
+                            @onclick="DuplicateSelectedAsync">Duplicate</button>
+                    <button type="button" class="lv-tool-btn danger" title="Remove element from canvas (Delete)"
+                            disabled="@(!hasSelection)" @onmousedown:preventDefault
+                            @onclick="async () => { if (sel is not null) await RemoveElementAsync(sel.Id); }">Remove</button>
+                </div>
+            </div>
+
+            <!-- Row 2: Swappable Context-Specific Edit Menu (Crop / Image / Text / Idle) -->
+            <div class="lv-canvas-toolbar-row">
+                @if (isCropping && CroppingElement is { } cropEl)
+                {
+                    <div class="lv-canvas-toolbar-group" aria-label="Crop coordinates">
+                        <strong style="font-size:0.82rem;white-space:nowrap">Cropping: @(cropEl.Caption ?? "Image")</strong>
+                        <label class="lv-color-control">
+                            L%
+                            <input class="lv-tool-number" type="number" min="0" max="95" step="1"
+                                   value="@Math.Round(_cropDraftX * 100)"
+                                   @onchange="e => UpdateCropNumeric(leftPct: ParseDouble(e.Value, _cropDraftX * 100))" />
+                        </label>
+                        <label class="lv-color-control">
+                            T%
+                            <input class="lv-tool-number" type="number" min="0" max="95" step="1"
+                                   value="@Math.Round(_cropDraftY * 100)"
+                                   @onchange="e => UpdateCropNumeric(topPct: ParseDouble(e.Value, _cropDraftY * 100))" />
+                        </label>
+                        <label class="lv-color-control">
+                            W%
+                            <input class="lv-tool-number" type="number" min="5" max="100" step="1"
+                                   value="@Math.Round(_cropDraftW * 100)"
+                                   @onchange="e => UpdateCropNumeric(widthPct: ParseDouble(e.Value, _cropDraftW * 100))" />
+                        </label>
+                        <label class="lv-color-control">
+                            H%
+                            <input class="lv-tool-number" type="number" min="5" max="100" step="1"
+                                   value="@Math.Round(_cropDraftH * 100)"
+                                   @onchange="e => UpdateCropNumeric(heightPct: ParseDouble(e.Value, _cropDraftH * 100))" />
+                        </label>
+                    </div>
+                    <div class="lv-canvas-toolbar-group" aria-label="Crop actions">
+                        <button type="button" class="lv-tool-btn" @onclick="ResetCropDraft">Full Image</button>
+                        <button type="button" class="lv-tool-btn" @onclick="CancelCropMode">Cancel</button>
+                        <button type="button" class="lv-tool-btn active" @onclick="ApplyCropModeAsync">Apply Crop</button>
+                    </div>
+                }
+                else if (sel is { ElementType: MoodBoardElementType.Image })
+                {
+                    <!-- Image Edit Context Menu -->
+                    <div class="lv-canvas-toolbar-group" aria-label="Image crop tools">
+                        <button type="button" class="lv-tool-btn" title="Crop image (or double-click image)"
+                                @onclick="() => EnterCropModeAsync(sel.Id)">✂ Crop</button>
+                        <button type="button" class="lv-tool-btn" title="Restore full uncropped image"
+                                disabled="@(!MoodBoardEditorHelper.IsCropped(sel))"
+                                @onclick="ResetSelectedCropAsync">Reset Crop</button>
+                    </div>
+                    <div class="lv-canvas-toolbar-group" aria-label="Image position and size">
+                        <label class="lv-color-control">
+                            X
+                            <input class="lv-tool-number" type="number" aria-label="Image X position"
+                                   value="@Math.Round(sel.X)"
+                                   @onchange="e => UpdateElementAsync(sel.Id, x => x with { X = ParseDouble(e.Value, x.X) })" />
+                        </label>
+                        <label class="lv-color-control">
+                            Y
+                            <input class="lv-tool-number" type="number" aria-label="Image Y position"
+                                   value="@Math.Round(sel.Y)"
+                                   @onchange="e => UpdateElementAsync(sel.Id, x => x with { Y = ParseDouble(e.Value, x.Y) })" />
+                        </label>
+                        <label class="lv-color-control">
+                            W
+                            <input class="lv-tool-number" type="number" min="24" aria-label="Image width"
+                                   value="@Math.Round(sel.Width)"
+                                   @onchange="e => UpdateElementAsync(sel.Id, x => x with { Width = Math.Max(24, ParseDouble(e.Value, x.Width)) })" />
+                        </label>
+                        <label class="lv-color-control">
+                            H
+                            <input class="lv-tool-number" type="number" min="24" aria-label="Image height"
+                                   value="@Math.Round(sel.Height)"
+                                   @onchange="e => UpdateElementAsync(sel.Id, x => x with { Height = Math.Max(24, ParseDouble(e.Value, x.Height)) })" />
+                        </label>
+                    </div>
+                    <div class="lv-canvas-toolbar-group" aria-label="Image details">
+                        <span class="lv-canvas-toolbar-hint">
+                            @(sel.Caption ?? "Image")@(MoodBoardEditorHelper.IsCropped(sel) ? " · Cropped" : " · Full image") (double-click to crop)
+                        </span>
+                    </div>
+                }
+                else if (sel is { ElementType: MoodBoardElementType.Text })
+                {
+                    <!-- Word-Processor Text Edit Context Menu -->
+                    <div class="lv-canvas-toolbar-group" aria-label="Text edit mode">
+                        @if (_editingTextElementId == sel.Id)
+                        {
+                            <button type="button" class="lv-tool-btn active" title="Finish inline editing (Esc)"
+                                    @onclick="FinishInlineTextEditAsync">✓ Done Editing</button>
+                        }
+                        else
+                        {
+                            <button type="button" class="lv-tool-btn" title="Edit text directly on canvas (or double-click)"
+                                    @onclick="() => StartInlineTextEditAsync(sel.Id)">✎ Edit Text</button>
+                        }
+                    </div>
+
+                    <div class="lv-canvas-toolbar-group" aria-label="Font family and size">
+                        <select class="lv-tool-select" aria-label="Font family" value="@sel.FontFamily"
+                                @onchange="e => ApplyTextFontFamilyAsync(e.Value?.ToString() ?? MoodBoardTypography.Sans)">
+                            <option value="@MoodBoardTypography.Sans">Sans</option>
+                            <option value="@MoodBoardTypography.Serif">Serif</option>
+                            <option value="@MoodBoardTypography.Display">Display</option>
+                            <option value="@MoodBoardTypography.Mono">Mono</option>
+                        </select>
+                        <button type="button" class="lv-tool-btn" title="Decrease font size" @onmousedown:preventDefault
+                                @onclick="() => StepTextFontSizeAsync(-4)">A-</button>
+                        <select class="lv-tool-select" aria-label="Font size preset"
+                                value="@sel.FontSizePx"
+                                @onchange="e => ApplyTextFontSizeAsync((int)ParseDouble(e.Value, sel.FontSizePx))">
+                            @foreach (var sz in FontSizePresets)
+                            {
+                                <option value="@sz">@(sz)px</option>
+                            }
+                            @if (!FontSizePresets.Contains(sel.FontSizePx))
+                            {
+                                <option value="@sel.FontSizePx">@(sel.FontSizePx)px</option>
+                            }
+                        </select>
+                        <button type="button" class="lv-tool-btn" title="Increase font size" @onmousedown:preventDefault
+                                @onclick="() => StepTextFontSizeAsync(4)">A+</button>
+                    </div>
+
+                    <div class="lv-canvas-toolbar-group" aria-label="Font styles">
+                        <button type="button" class="lv-tool-btn @(sel.IsBold ? "active" : "")" title="Bold (Ctrl+B)"
+                                aria-pressed="@sel.IsBold" @onmousedown:preventDefault
+                                @onclick='() => ToggleTextFormatAsync("bold")'><strong>B</strong></button>
+                        <button type="button" class="lv-tool-btn @(sel.IsItalic ? "active" : "")" title="Italic (Ctrl+I)"
+                                aria-pressed="@sel.IsItalic" @onmousedown:preventDefault
+                                @onclick='() => ToggleTextFormatAsync("italic")'><em>I</em></button>
+                        <button type="button" class="lv-tool-btn @(sel.IsUnderline ? "active" : "")" title="Underline (Ctrl+U)"
+                                aria-pressed="@sel.IsUnderline" @onmousedown:preventDefault
+                                @onclick='() => ToggleTextFormatAsync("underline")'><u>U</u></button>
+                        <button type="button" class="lv-tool-btn @(sel.IsStrikethrough ? "active" : "")" title="Strikethrough"
+                                aria-pressed="@sel.IsStrikethrough" @onmousedown:preventDefault
+                                @onclick='() => ToggleTextFormatAsync("strikethrough")'><s>S</s></button>
+                    </div>
+
+                    <div class="lv-canvas-toolbar-group" aria-label="Text color">
+                        <label class="lv-color-control" title="Text color">
+                            <span>A</span>
+                            <input class="lv-color-input" type="color" value="@NormalizeColorForPicker(sel.TextColorHex, "#1F1B16")"
+                                   @oninput="e => ApplyTextColorAsync(e.Value?.ToString() ?? sel.TextColorHex)" />
+                        </label>
+                        <div class="lv-swatch-row">
+                            @foreach (var sw in TextColorSwatches)
+                            {
+                                <button type="button" class="lv-swatch" style="background:@sw" title="Text color @sw"
+                                        @onmousedown:preventDefault @onclick="() => ApplyTextColorAsync(sw)"></button>
+                            }
+                        </div>
+                    </div>
+
+                    <div class="lv-canvas-toolbar-group" aria-label="Highlight color">
+                        <label class="lv-color-control" title="Text highlight color">
+                            <span>HL</span>
+                            <input class="lv-color-input" type="color" value="@NormalizeColorForPicker(sel.HighlightColorHex, "#FFF176")"
+                                   @oninput="e => ApplyHighlightColorAsync(e.Value?.ToString())" />
+                        </label>
+                        <div class="lv-swatch-row">
+                            @foreach (var hl in HighlightSwatches)
+                            {
+                                <button type="button" class="lv-swatch" style="background:@hl" title="Highlight @hl"
+                                        @onmousedown:preventDefault @onclick="() => ApplyHighlightColorAsync(hl)"></button>
+                            }
+                            <button type="button" class="lv-tool-btn" title="Remove highlight" @onmousedown:preventDefault
+                                    @onclick="() => ApplyHighlightColorAsync(null)">✕</button>
+                        </div>
+                    </div>
+
+                    <div class="lv-canvas-toolbar-group" aria-label="Box fill">
+                        <label class="lv-color-control" title="Text box background color">
+                            <span>Box</span>
+                            <input class="lv-color-input" type="color" value="@NormalizeColorForPicker(sel.BackgroundColorHex, "#FFFFFF")"
+                                   @oninput="e => SetTextBoxBackgroundAsync(e.Value?.ToString())" />
+                        </label>
+                        <button type="button" class="lv-tool-btn" title="Clear text box background"
+                                disabled="@string.IsNullOrWhiteSpace(sel.BackgroundColorHex)" @onmousedown:preventDefault
+                                @onclick="() => SetTextBoxBackgroundAsync(null)">✕</button>
+                    </div>
+
+                    <div class="lv-canvas-toolbar-group" aria-label="Alignment and spacing">
+                        <button type="button" class="lv-tool-btn @(sel.TextAlign == MoodBoardTypography.AlignLeft ? "active" : "")"
+                                title="Align left" aria-label="Align left" @onmousedown:preventDefault
+                                @onclick="() => SetTextAlignAsync(MoodBoardTypography.AlignLeft)">L</button>
+                        <button type="button" class="lv-tool-btn @(sel.TextAlign == MoodBoardTypography.AlignCenter ? "active" : "")"
+                                title="Align center" aria-label="Align center" @onmousedown:preventDefault
+                                @onclick="() => SetTextAlignAsync(MoodBoardTypography.AlignCenter)">C</button>
+                        <button type="button" class="lv-tool-btn @(sel.TextAlign == MoodBoardTypography.AlignRight ? "active" : "")"
+                                title="Align right" aria-label="Align right" @onmousedown:preventDefault
+                                @onclick="() => SetTextAlignAsync(MoodBoardTypography.AlignRight)">R</button>
+                        <button type="button" class="lv-tool-btn @(sel.TextAlign == MoodBoardTypography.AlignJustify ? "active" : "")"
+                                title="Justify" aria-label="Justify" @onmousedown:preventDefault
+                                @onclick="() => SetTextAlignAsync(MoodBoardTypography.AlignJustify)">J</button>
+                        <select class="lv-tool-select" aria-label="Line spacing" title="Line spacing"
+                                value="@sel.LineHeight.ToString("0.00", CultureInfo.InvariantCulture)"
+                                @onchange="e => SetLineHeightAsync(ParseDouble(e.Value, sel.LineHeight))">
+                            <option value="1.10">1.1×</option>
+                            <option value="1.35">1.35×</option>
+                            <option value="1.65">1.65×</option>
+                            <option value="2.00">2.0×</option>
+                        </select>
+                    </div>
+                }
+                else
+                {
+                    <!-- Idle Row 2 when no element is selected -->
+                    <span class="lv-canvas-toolbar-hint">
+                        Select an image or text element on the canvas to edit, drag to move, drag handles to resize/rotate, or double-click to crop or type.
+                    </span>
+                }
+            </div>
+        </div>
+    }
+
+    <!-- Branded Canvas Frame & Interactive Stage -->
+    <div class="lv-canvas-frame">
+        <div class="lv-canvas-brand-bar" style="background:@Canvas.Branding.PrimaryColorHex">
+            <span>@Canvas.Branding.CompanyName</span>
+            <span>@BoardName • @Canvas.Name</span>
+        </div>
+
+        <div @ref="_stageRef"
+             class="lv-canvas-stage"
+             tabindex="0"
+             data-mb-editable="@(CanEdit ? "true" : "false")"
+             style="background:@Canvas.BackgroundColorHex;aspect-ratio:@Canvas.WidthPx / @Canvas.HeightPx;--canvas-w:@Canvas.WidthPx;"
+             @onclick="OnStageBackgroundClickAsync"
+             @onkeydown="OnStageKeyDownAsync">
+
+            @foreach (var el in Elements.OrderBy(e => e.ZIndex))
+            {
+                var isSelected = el.Id == _selectedElementId;
+                var isEditingText = el.Id == _editingTextElementId && el.ElementType == MoodBoardElementType.Text;
+                var isCropping = el.Id == _croppingElementId && el.ElementType == MoodBoardElementType.Image;
+
+                var leftPct = FmtPct(el.X / Canvas.WidthPx * 100.0);
+                var topPct = FmtPct(el.Y / Canvas.HeightPx * 100.0);
+                var wPct = FmtPct(el.Width / Canvas.WidthPx * 100.0);
+                var hPct = FmtPct(el.Height / Canvas.HeightPx * 100.0);
+                var rotStr = el.RotationDeg.ToString("0.##", CultureInfo.InvariantCulture);
+
+                <div @key="el.Id"
+                     class="lv-canvas-item @(isSelected ? "selected" : "") @(isEditingText ? "editing-text" : "")"
+                     data-mb-el-id="@el.Id.ToString("D")"
+                     data-mb-type="@el.ElementType"
+                     data-mb-x="@el.X.ToString("0.##", CultureInfo.InvariantCulture)"
+                     data-mb-y="@el.Y.ToString("0.##", CultureInfo.InvariantCulture)"
+                     data-mb-w="@el.Width.ToString("0.##", CultureInfo.InvariantCulture)"
+                     data-mb-h="@el.Height.ToString("0.##", CultureInfo.InvariantCulture)"
+                     data-mb-rot="@rotStr"
+                     data-mb-cropping="@(isCropping ? "true" : "false")"
+                     style="left:@(leftPct)%;top:@(topPct)%;width:@(wPct)%;height:@(hPct)%;z-index:@el.ZIndex;transform:rotate(@(rotStr)deg);@(isCropping ? "visibility:hidden;" : "")"
+                     @onclick:stopPropagation="true"
+                     @onclick="() => SelectElementAsync(el.Id)"
+                     @ondblclick:stopPropagation="true"
+                     @ondblclick="() => OnElementDoubleClickAsync(el)">
+
+                    @if (el.ElementType == MoodBoardElementType.Image && el.ImageAssetId.HasValue)
+                    {
+                        var cw = Math.Clamp(el.CropWidth <= 0 ? 1.0 : el.CropWidth, 0.05, 1.0);
+                        var ch = Math.Clamp(el.CropHeight <= 0 ? 1.0 : el.CropHeight, 0.05, 1.0);
+                        var cx = Math.Clamp(el.CropX, 0.0, 1.0 - cw);
+                        var cy = Math.Clamp(el.CropY, 0.0, 1.0 - ch);
+                        var imgW = FmtPct(100.0 / cw);
+                        var imgH = FmtPct(100.0 / ch);
+                        var imgL = FmtPct(-(cx / cw) * 100.0);
+                        var imgT = FmtPct(-(cy / ch) * 100.0);
+
+                        <div class="lv-canvas-img-viewport">
+                            <img class="lv-canvas-img-full"
+                                 src="/api/images/@el.ImageAssetId/content?thumb=false"
+                                 alt="@(el.Caption ?? "Mood board image")"
+                                 draggable="false"
+                                 style="left:@(imgL)%;top:@(imgT)%;width:@(imgW)%;height:@(imgH)%;" />
+                        </div>
+                    }
+                    else if (el.ElementType == MoodBoardElementType.Text)
+                    {
+                        var boxBg = !string.IsNullOrWhiteSpace(el.BackgroundColorHex) ? el.BackgroundColorHex : "transparent";
+                        var lhStr = el.LineHeight.ToString("0.##", CultureInfo.InvariantCulture);
+
+                        @if (isEditingText)
+                        {
+                            <div class="lv-canvas-text-drag-bar" data-mb-handle="move" title="Drag to move text box">
+                                ⋮⋮ Move · Editing text (Esc to finish)
+                            </div>
+                        }
+
+                        <div class="lv-canvas-text-box"
+                             style="background:@boxBg;text-align:@el.TextAlign;line-height:@lhStr;">
+                            @if (isEditingText)
+                            {
+                                <div @ref="_richEditorRef"
+                                     class="lv-canvas-rich-editor"
+                                     contenteditable="true"
+                                     data-mb-rich-editor="true"
+                                     aria-label="Mood board rich text editor"
+                                     @onclick:stopPropagation="true"></div>
+                            }
+                            else
+                            {
+                                var runs = MoodBoardEditorHelper.GetEffectiveRuns(el);
+                                @foreach (var run in runs)
+                                {
+                                    var runSize = run.FontSizePx ?? el.FontSizePx;
+                                    var runFont = MoodBoardTypography.ToCssFontFamily(run.FontFamily ?? el.FontFamily);
+                                    var runColor = !string.IsNullOrWhiteSpace(run.TextColorHex) ? run.TextColorHex : el.TextColorHex;
+                                    var runHl = !string.IsNullOrWhiteSpace(run.HighlightColorHex) ? run.HighlightColorHex : null;
+                                    var deco = (run.Underline, run.Strikethrough) switch
+                                    {
+                                        (true, true) => "underline line-through",
+                                        (true, false) => "underline",
+                                        (false, true) => "line-through",
+                                        _ => "none"
+                                    };
+                                    <span style="--run-font-px:@runSize;font-size:calc(var(--run-font-px) * 100cqw / var(--canvas-w));font-family:@runFont;font-weight:@(run.Bold ? "700" : "400");font-style:@(run.Italic ? "italic" : "normal");text-decoration:@deco;color:@runColor;@(runHl is not null ? $"background:{runHl};border-radius:2px;padding:0 2px;" : "")">@run.Text</span>
+                                }
+                            }
+                        </div>
+                    }
+
+                    @if (CanEdit && isSelected && !isCropping)
+                    {
+                        <!-- Rotation Handle + Live Readout -->
+                        <div class="lv-canvas-rotate-stem"></div>
+                        <div class="lv-canvas-rotate-handle" data-mb-handle="rotate" title="Drag to rotate (hold Shift for 15° snap)">↻</div>
+                        <div class="lv-canvas-rot-readout">@Math.Round(el.RotationDeg)°</div>
+
+                        <!-- 8 Resize Handles -->
+                        <div class="lv-canvas-handle nw" data-mb-handle="nw" title="Resize top-left"></div>
+                        <div class="lv-canvas-handle n" data-mb-handle="n" title="Resize top"></div>
+                        <div class="lv-canvas-handle ne" data-mb-handle="ne" title="Resize top-right"></div>
+                        <div class="lv-canvas-handle e" data-mb-handle="e" title="Resize right"></div>
+                        <div class="lv-canvas-handle se" data-mb-handle="se" title="Resize bottom-right"></div>
+                        <div class="lv-canvas-handle s" data-mb-handle="s" title="Resize bottom"></div>
+                        <div class="lv-canvas-handle sw" data-mb-handle="sw" title="Resize bottom-left"></div>
+                        <div class="lv-canvas-handle w" data-mb-handle="w" title="Resize left"></div>
+                    }
+                </div>
+            }
+
+            <!-- Visual Interactive Crop Overlay -->
+            @if (CanEdit && _croppingElementId.HasValue && CroppingElement is { ElementType: MoodBoardElementType.Image, ImageAssetId: not null } cEl)
+            {
+                var oldCw = Math.Clamp(cEl.CropWidth <= 0 ? 1.0 : cEl.CropWidth, 0.05, 1.0);
+                var oldCh = Math.Clamp(cEl.CropHeight <= 0 ? 1.0 : cEl.CropHeight, 0.05, 1.0);
+                var oldCx = Math.Clamp(cEl.CropX, 0.0, 1.0 - oldCw);
+                var oldCy = Math.Clamp(cEl.CropY, 0.0, 1.0 - oldCh);
+
+                // Compute unrotated full-image box positioned so the existing crop aligns accurately on canvas
+                var fullW = cEl.Width / oldCw;
+                var fullH = cEl.Height / oldCh;
+                var oldCenterX = cEl.X + cEl.Width / 2.0;
+                var oldCenterY = cEl.Y + cEl.Height / 2.0;
+                var offsetLocalX = (0.5 - (oldCx + oldCw / 2.0)) * fullW;
+                var offsetLocalY = (0.5 - (oldCy + oldCh / 2.0)) * fullH;
+                var rad = cEl.RotationDeg * Math.PI / 180.0;
+                var fullCenterX = oldCenterX + (offsetLocalX * Math.Cos(rad) - offsetLocalY * Math.Sin(rad));
+                var fullCenterY = oldCenterY + (offsetLocalX * Math.Sin(rad) + offsetLocalY * Math.Cos(rad));
+                var fullX = fullCenterX - fullW / 2.0;
+                var fullY = fullCenterY - fullH / 2.0;
+
+                var overlayLeft = FmtPct(fullX / Canvas.WidthPx * 100.0);
+                var overlayTop = FmtPct(fullY / Canvas.HeightPx * 100.0);
+                var overlayW = FmtPct(fullW / Canvas.WidthPx * 100.0);
+                var overlayH = FmtPct(fullH / Canvas.HeightPx * 100.0);
+                var rotStr = cEl.RotationDeg.ToString("0.##", CultureInfo.InvariantCulture);
+
+                var frameL = FmtPct(_cropDraftX * 100.0);
+                var frameT = FmtPct(_cropDraftY * 100.0);
+                var frameW = FmtPct(_cropDraftW * 100.0);
+                var frameH = FmtPct(_cropDraftH * 100.0);
+
+                <div class="lv-canvas-crop-backdrop" @onclick:stopPropagation="true"></div>
+                <div class="lv-canvas-crop-overlay"
+                     data-mb-crop-overlay="true"
+                     data-mb-crop-rot="@rotStr"
+                     data-mb-crop-x="@_cropDraftX.ToString("0.#####", CultureInfo.InvariantCulture)"
+                     data-mb-crop-y="@_cropDraftY.ToString("0.#####", CultureInfo.InvariantCulture)"
+                     data-mb-crop-w="@_cropDraftW.ToString("0.#####", CultureInfo.InvariantCulture)"
+                     data-mb-crop-h="@_cropDraftH.ToString("0.#####", CultureInfo.InvariantCulture)"
+                     style="left:@(overlayLeft)%;top:@(overlayTop)%;width:@(overlayW)%;height:@(overlayH)%;transform:rotate(@(rotStr)deg);"
+                     @onclick:stopPropagation="true">
+                    <img class="lv-canvas-crop-bg-img" src="/api/images/@cEl.ImageAssetId/content?thumb=false" alt="@(cEl.Caption ?? "Crop preview")" draggable="false" />
+                    <div class="lv-canvas-crop-frame"
+                         data-mb-crop-frame="true"
+                         data-mb-crop-handle="move"
+                         style="left:@(frameL)%;top:@(frameT)%;width:@(frameW)%;height:@(frameH)%;">
+                        <div class="lv-canvas-crop-grid"></div>
+                        <div class="lv-canvas-crop-handle nw" data-mb-crop-handle="nw" title="Crop top-left"></div>
+                        <div class="lv-canvas-crop-handle n" data-mb-crop-handle="n" title="Crop top"></div>
+                        <div class="lv-canvas-crop-handle ne" data-mb-crop-handle="ne" title="Crop top-right"></div>
+                        <div class="lv-canvas-crop-handle e" data-mb-crop-handle="e" title="Crop right"></div>
+                        <div class="lv-canvas-crop-handle se" data-mb-crop-handle="se" title="Crop bottom-right"></div>
+                        <div class="lv-canvas-crop-handle s" data-mb-crop-handle="s" title="Crop bottom"></div>
+                        <div class="lv-canvas-crop-handle sw" data-mb-crop-handle="sw" title="Crop bottom-left"></div>
+                        <div class="lv-canvas-crop-handle w" data-mb-crop-handle="w" title="Crop left"></div>
+                    </div>
+                </div>
+            }
+        </div>
+    </div>
+
+    <!-- Accessible Element List & Keyboard-Friendly Positioning -->
+    <details open="@(Elements.Count > 0)">
+        <summary style="cursor:pointer;font-weight:600;margin:6px 0">Accessible Element List &amp; Fine Positioning (@Elements.Count)</summary>
+        @if (Elements.Count == 0)
+        {
+            <p style="font-size:0.88rem;color:var(--md-sys-color-on-surface-variant)">No elements on this canvas yet. Add an image or text element to get started.</p>
+        }
+        else
+        {
+            <div class="lv-table-wrap">
+                <table class="lv-table">
+                    <thead>
+                        <tr>
+                            <th>Element / Content</th>
+                            <th>X</th>
+                            <th>Y</th>
+                            <th>W</th>
+                            <th>H</th>
+                            <th>Rot°</th>
+                            <th>Z</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var el in Elements.OrderByDescending(e => e.ZIndex))
+                        {
+                            var isRowSelected = el.Id == _selectedElementId;
+                            <tr @key="el.Id" class="@(isRowSelected ? "lv-canvas-el-row-selected" : "")" @onclick="() => SelectElementAsync(el.Id)">
+                                <td style="min-width:220px">
+                                    @if (el.ElementType == MoodBoardElementType.Text)
+                                    {
+                                        <textarea class="lv-input" rows="2" disabled="@(!CanEdit)"
+                                                  aria-label="Text element content"
+                                                  value="@el.TextContent"
+                                                  @onclick:stopPropagation="true"
+                                                  @onchange="e => UpdatePlainTextFromListAsync(el.Id, e.Value?.ToString() ?? string.Empty)"></textarea>
+                                    }
+                                    else
+                                    {
+                                        <div class="lv-row" style="gap:6px">
+                                            <LvBadge Tone="primary">Image</LvBadge>
+                                            <span>@(el.Caption ?? "Image")</span>
+                                            @if (MoodBoardEditorHelper.IsCropped(el))
+                                            {
+                                                <LvBadge Tone="neutral">Cropped</LvBadge>
+                                            }
+                                        </div>
+                                    }
+                                </td>
+                                <td><input class="lv-input" style="width:68px" type="number" disabled="@(!CanEdit)" value="@Math.Round(el.X)" @onclick:stopPropagation="true" @onchange="e => UpdateElementAsync(el.Id, x => x with { X = ParseDouble(e.Value, x.X) })" /></td>
+                                <td><input class="lv-input" style="width:68px" type="number" disabled="@(!CanEdit)" value="@Math.Round(el.Y)" @onclick:stopPropagation="true" @onchange="e => UpdateElementAsync(el.Id, x => x with { Y = ParseDouble(e.Value, x.Y) })" /></td>
+                                <td><input class="lv-input" style="width:68px" type="number" min="24" disabled="@(!CanEdit)" value="@Math.Round(el.Width)" @onclick:stopPropagation="true" @onchange="e => UpdateElementAsync(el.Id, x => x with { Width = Math.Max(24, ParseDouble(e.Value, x.Width)) })" /></td>
+                                <td><input class="lv-input" style="width:68px" type="number" min="24" disabled="@(!CanEdit)" value="@Math.Round(el.Height)" @onclick:stopPropagation="true" @onchange="e => UpdateElementAsync(el.Id, x => x with { Height = Math.Max(24, ParseDouble(e.Value, x.Height)) })" /></td>
+                                <td><input class="lv-input" style="width:64px" type="number" disabled="@(!CanEdit)" value="@Math.Round(el.RotationDeg)" @onclick:stopPropagation="true" @onchange="e => UpdateElementAsync(el.Id, x => x with { RotationDeg = MoodBoardEditorHelper.NormalizeRotation(ParseDouble(e.Value, x.RotationDeg)) })" /></td>
+                                <td><input class="lv-input" style="width:58px" type="number" disabled="@(!CanEdit)" value="@el.ZIndex" @onclick:stopPropagation="true" @onchange="e => UpdateElementAsync(el.Id, x => x with { ZIndex = (int)ParseDouble(e.Value, x.ZIndex) })" /></td>
+                                <td @onclick:stopPropagation="true">
+                                    <div class="lv-row" style="gap:4px">
+                                        @if (CanEdit && el.ElementType == MoodBoardElementType.Image)
+                                        {
+                                            <LvButton Variant="tonal" Small="true" OnClick="() => EnterCropModeAsync(el.Id)">Crop</LvButton>
+                                        }
+                                        @if (CanEdit && el.ElementType == MoodBoardElementType.Text)
+                                        {
+                                            <LvButton Variant="tonal" Small="true" OnClick="() => StartInlineTextEditAsync(el.Id)">Format</LvButton>
+                                        }
+                                        @if (CanEdit)
+                                        {
+                                            <LvButton Variant="outlined" Small="true" OnClick="() => RemoveElementAsync(el.Id)">Remove</LvButton>
+                                        }
+                                    </div>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </details>
+</div>
+
+@code {
+    private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web);
+    private static readonly int[] FontSizePresets = [10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 44, 56, 72, 96, 120];
+    private static readonly string[] TextColorSwatches = ["#1F1B16", "#FFFFFF", "#6750A4", "#2E5A44", "#B3261E"];
+    private static readonly string[] HighlightSwatches = ["#FFF176", "#B9F6CA", "#FFD8E4", "#EADDFF"];
+
+    [Parameter, EditorRequired] public string BoardName { get; set; } = string.Empty;
+    [Parameter, EditorRequired] public MoodBoardCanvasDto Canvas { get; set; } = null!;
+    [Parameter, EditorRequired] public List<MoodBoardElementDto> Elements { get; set; } = [];
+    [Parameter] public bool CanEdit { get; set; } = true;
+    [Parameter] public bool IsDirty { get; set; }
+    [Parameter] public bool Saving { get; set; }
+    [Parameter] public EventCallback<List<MoodBoardElementDto>> ElementsChanged { get; set; }
+    [Parameter] public EventCallback OnRequestAddImage { get; set; }
+    [Parameter] public EventCallback OnSave { get; set; }
+    [Parameter] public EventCallback OnDiscard { get; set; }
+
+    private ElementReference _stageRef;
+    private ElementReference _richEditorRef;
+    private DotNetObjectReference<LvMoodBoardEditor>? _dotNetRef;
+    private bool _stageAttached;
+    private Guid _lastCanvasId;
+    private int _lastCanvasWidth;
+    private int _lastCanvasHeight;
+
+    private Guid? _selectedElementId;
+    private Guid? _editingTextElementId;
+    private Guid? _initializedRichEditorId;
+    private Guid? _croppingElementId;
+    private double _cropDraftX;
+    private double _cropDraftY;
+    private double _cropDraftW = 1.0;
+    private double _cropDraftH = 1.0;
+
+    private MoodBoardElementDto? SelectedElement => _selectedElementId.HasValue
+        ? Elements.FirstOrDefault(e => e.Id == _selectedElementId.Value)
+        : null;
+
+    private MoodBoardElementDto? CroppingElement => _croppingElementId.HasValue
+        ? Elements.FirstOrDefault(e => e.Id == _croppingElementId.Value)
+        : null;
+
+    private enum LayerAction { Front, Forward, Backward, Back }
+
+    protected override void OnParametersSet()
+    {
+        if (Canvas.Id != _lastCanvasId)
+        {
+            _lastCanvasId = Canvas.Id;
+            _selectedElementId = null;
+            _editingTextElementId = null;
+            _initializedRichEditorId = null;
+            _croppingElementId = null;
+        }
+        else if (_selectedElementId.HasValue && Elements.All(e => e.Id != _selectedElementId.Value))
+        {
+            _selectedElementId = null;
+            _editingTextElementId = null;
+            _initializedRichEditorId = null;
+            _croppingElementId = null;
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_stageAttached)
+        {
+            _dotNetRef ??= DotNetObjectReference.Create(this);
+            try
+            {
+                await JS.InvokeVoidAsync("lavariInterop.moodBoard.attachStage", _stageRef, _dotNetRef, Canvas.WidthPx, Canvas.HeightPx);
+                _stageAttached = true;
+                _lastCanvasWidth = Canvas.WidthPx;
+                _lastCanvasHeight = Canvas.HeightPx;
+            }
+            catch (JSDisconnectedException) { }
+            catch (TaskCanceledException) { }
+        }
+        else if (_lastCanvasWidth != Canvas.WidthPx || _lastCanvasHeight != Canvas.HeightPx)
+        {
+            _lastCanvasWidth = Canvas.WidthPx;
+            _lastCanvasHeight = Canvas.HeightPx;
+            try
+            {
+                await JS.InvokeVoidAsync("lavariInterop.moodBoard.updateStageDimensions", _stageRef, Canvas.WidthPx, Canvas.HeightPx);
+            }
+            catch (JSDisconnectedException) { }
+            catch (TaskCanceledException) { }
+        }
+
+        if (_editingTextElementId.HasValue && _initializedRichEditorId != _editingTextElementId)
+        {
+            var editingEl = Elements.FirstOrDefault(e => e.Id == _editingTextElementId.Value);
+            if (editingEl is not null)
+            {
+                _dotNetRef ??= DotNetObjectReference.Create(this);
+                var runsJson = JsonSerializer.Serialize(MoodBoardEditorHelper.GetEffectiveRuns(editingEl), JsonOpts);
+                try
+                {
+                    await JS.InvokeVoidAsync(
+                        "lavariInterop.moodBoard.initRichEditor",
+                        _richEditorRef,
+                        runsJson,
+                        BuildJsDefaultStyle(editingEl),
+                        _dotNetRef,
+                        editingEl.Id.ToString("D"));
+                    _initializedRichEditorId = editingEl.Id;
+                }
+                catch (JSDisconnectedException) { }
+                catch (TaskCanceledException) { }
+            }
+        }
+    }
+
+    public async Task SelectNewlyAddedElementAsync(Guid elementId, bool startEditingIfText = false)
+    {
+        await CommitActiveRichEditorAsync();
+        _croppingElementId = null;
+        _selectedElementId = elementId;
+        if (startEditingIfText)
+        {
+            _editingTextElementId = elementId;
+            _initializedRichEditorId = null;
+        }
+        StateHasChanged();
+    }
+
+    private async Task AddTextAsync()
+    {
+        if (!CanEdit) return;
+        await CommitActiveRichEditorAsync();
+        _croppingElementId = null;
+
+        var textEl = MoodBoardEditorHelper.CreateTextElement(
+            Canvas.WidthPx,
+            Canvas.HeightPx,
+            Canvas.Branding.TextColorHex,
+            Elements);
+
+        var next = Elements.ToList();
+        next.Add(textEl);
+        await EmitElementsChangedAsync(next);
+
+        _selectedElementId = textEl.Id;
+        _editingTextElementId = textEl.Id;
+        _initializedRichEditorId = null;
+    }
+
+    private async Task RequestAddImageAsync()
+    {
+        await CommitActiveRichEditorAsync();
+        _croppingElementId = null;
+        await OnRequestAddImage.InvokeAsync();
+    }
+
+    private async Task SaveLayoutAsync()
+    {
+        await CommitActiveRichEditorAsync();
+        if (_croppingElementId.HasValue)
+        {
+            await ApplyCropModeAsync();
+        }
+        await OnSave.InvokeAsync();
+    }
+
+    private async Task DiscardChangesAsync()
+    {
+        _editingTextElementId = null;
+        _initializedRichEditorId = null;
+        _croppingElementId = null;
+        _selectedElementId = null;
+        await OnDiscard.InvokeAsync();
+    }
+
+    private async Task SelectElementAsync(Guid id)
+    {
+        if (_selectedElementId == id) return;
+        await CommitActiveRichEditorAsync();
+        if (_croppingElementId.HasValue && _croppingElementId != id)
+        {
+            _croppingElementId = null;
+        }
+        _selectedElementId = id;
+    }
+
+    private async Task OnStageBackgroundClickAsync()
+    {
+        if (_croppingElementId.HasValue) return;
+        await CommitActiveRichEditorAsync();
+        _selectedElementId = null;
+    }
+
+    private async Task OnElementDoubleClickAsync(MoodBoardElementDto el)
+    {
+        if (!CanEdit) return;
+        if (el.ElementType == MoodBoardElementType.Text)
+        {
+            await StartInlineTextEditAsync(el.Id);
+        }
+        else if (el.ElementType == MoodBoardElementType.Image)
+        {
+            await EnterCropModeAsync(el.Id);
+        }
+    }
+
+    private async Task OnStageKeyDownAsync(KeyboardEventArgs e)
+    {
+        if (!CanEdit || !_selectedElementId.HasValue) return;
+        if (_editingTextElementId.HasValue) return;
+
+        if (_croppingElementId.HasValue)
+        {
+            if (e.Key == "Escape") CancelCropMode();
+            else if (e.Key == "Enter") await ApplyCropModeAsync();
+            return;
+        }
+
+        var step = e.ShiftKey ? 16.0 : 2.0;
+        switch (e.Key)
+        {
+            case "Delete":
+            case "Backspace":
+                await RemoveElementAsync(_selectedElementId.Value);
+                break;
+            case "ArrowLeft":
+                await UpdateElementAsync(_selectedElementId.Value, x => x with { X = Math.Round(x.X - step, 1) });
+                break;
+            case "ArrowRight":
+                await UpdateElementAsync(_selectedElementId.Value, x => x with { X = Math.Round(x.X + step, 1) });
+                break;
+            case "ArrowUp":
+                await UpdateElementAsync(_selectedElementId.Value, x => x with { Y = Math.Round(x.Y - step, 1) });
+                break;
+            case "ArrowDown":
+                await UpdateElementAsync(_selectedElementId.Value, x => x with { Y = Math.Round(x.Y + step, 1) });
+                break;
+            case "Escape":
+                _selectedElementId = null;
+                break;
+        }
+    }
+
+    // --- Layering, Rotation, Duplication, Removal ---
+    private async Task ReorderSelectedAsync(LayerAction action)
+    {
+        if (!_selectedElementId.HasValue) return;
+        var id = _selectedElementId.Value;
+        var reordered = action switch
+        {
+            LayerAction.Front => MoodBoardEditorHelper.BringToFront(Elements, id),
+            LayerAction.Forward => MoodBoardEditorHelper.BringForward(Elements, id),
+            LayerAction.Backward => MoodBoardEditorHelper.SendBackward(Elements, id),
+            LayerAction.Back => MoodBoardEditorHelper.SendToBack(Elements, id),
+            _ => Elements.ToList()
+        };
+        await EmitElementsChangedAsync(reordered);
+    }
+
+    private async Task RotateSelectedByAsync(double deltaDegrees)
+    {
+        if (SelectedElement is not { } sel) return;
+        var nextRot = MoodBoardEditorHelper.NormalizeRotation(sel.RotationDeg + deltaDegrees);
+        await UpdateElementAsync(sel.Id, x => x with { RotationDeg = nextRot });
+    }
+
+    private async Task SetSelectedRotationAsync(double degrees)
+    {
+        if (SelectedElement is not { } sel) return;
+        await UpdateElementAsync(sel.Id, x => x with { RotationDeg = MoodBoardEditorHelper.NormalizeRotation(degrees) });
+    }
+
+    private async Task DuplicateSelectedAsync()
+    {
+        if (!CanEdit || SelectedElement is not { } sel) return;
+        await CommitActiveRichEditorAsync();
+        var nextZ = Elements.Count == 0 ? 1 : Elements.Max(e => e.ZIndex) + 1;
+        var clone = sel with
+        {
+            Id = Guid.NewGuid(),
+            X = Math.Round(sel.X + 24, 1),
+            Y = Math.Round(sel.Y + 24, 1),
+            ZIndex = nextZ
+        };
+        var next = Elements.ToList();
+        next.Add(clone);
+        await EmitElementsChangedAsync(next);
+        _selectedElementId = clone.Id;
+    }
+
+    private async Task RemoveElementAsync(Guid id)
+    {
+        if (!CanEdit) return;
+        if (_editingTextElementId == id)
+        {
+            _editingTextElementId = null;
+            _initializedRichEditorId = null;
+        }
+        if (_croppingElementId == id)
+        {
+            _croppingElementId = null;
+        }
+        if (_selectedElementId == id)
+        {
+            _selectedElementId = null;
+        }
+        var next = Elements.Where(e => e.Id != id).ToList();
+        await EmitElementsChangedAsync(next);
+    }
+
+    // --- Interactive Image Cropping ---
+    private async Task EnterCropModeAsync(Guid id)
+    {
+        if (!CanEdit) return;
+        await CommitActiveRichEditorAsync();
+        var el = Elements.FirstOrDefault(e => e.Id == id && e.ElementType == MoodBoardElementType.Image);
+        if (el is null) return;
+
+        _selectedElementId = id;
+        _croppingElementId = id;
+        _cropDraftX = Math.Clamp(el.CropX, 0.0, 0.95);
+        _cropDraftY = Math.Clamp(el.CropY, 0.0, 0.95);
+        _cropDraftW = Math.Clamp(el.CropWidth <= 0 ? 1.0 : el.CropWidth, 0.05, 1.0 - _cropDraftX);
+        _cropDraftH = Math.Clamp(el.CropHeight <= 0 ? 1.0 : el.CropHeight, 0.05, 1.0 - _cropDraftY);
+    }
+
+    private void ResetCropDraft()
+    {
+        _cropDraftX = 0;
+        _cropDraftY = 0;
+        _cropDraftW = 1.0;
+        _cropDraftH = 1.0;
+    }
+
+    private void CancelCropMode()
+    {
+        _croppingElementId = null;
+    }
+
+    private void UpdateCropNumeric(double? leftPct = null, double? topPct = null, double? widthPct = null, double? heightPct = null)
+    {
+        var cx = leftPct.HasValue ? Math.Clamp(leftPct.Value / 100.0, 0.0, 0.95) : _cropDraftX;
+        var cy = topPct.HasValue ? Math.Clamp(topPct.Value / 100.0, 0.0, 0.95) : _cropDraftY;
+        var cw = widthPct.HasValue ? Math.Clamp(widthPct.Value / 100.0, 0.05, 1.0 - cx) : Math.Min(_cropDraftW, 1.0 - cx);
+        var ch = heightPct.HasValue ? Math.Clamp(heightPct.Value / 100.0, 0.05, 1.0 - cy) : Math.Min(_cropDraftH, 1.0 - cy);
+        _cropDraftX = Math.Round(cx, 4);
+        _cropDraftY = Math.Round(cy, 4);
+        _cropDraftW = Math.Round(Math.Max(0.05, cw), 4);
+        _cropDraftH = Math.Round(Math.Max(0.05, ch), 4);
+    }
+
+    private async Task ApplyCropModeAsync()
+    {
+        if (!_croppingElementId.HasValue) return;
+        var id = _croppingElementId.Value;
+        await UpdateElementAsync(id, el => MoodBoardEditorHelper.ApplyCrop(el, _cropDraftX, _cropDraftY, _cropDraftW, _cropDraftH));
+        _croppingElementId = null;
+    }
+
+    private async Task ResetSelectedCropAsync()
+    {
+        if (SelectedElement is not { ElementType: MoodBoardElementType.Image } sel) return;
+        await UpdateElementAsync(sel.Id, MoodBoardEditorHelper.ResetCrop);
+    }
+
+    // --- Word-Processor Inline Text Editing & Formatting ---
+    private async Task StartInlineTextEditAsync(Guid id)
+    {
+        if (!CanEdit) return;
+        if (_editingTextElementId == id) return;
+        await CommitActiveRichEditorAsync();
+        _croppingElementId = null;
+        _selectedElementId = id;
+        _editingTextElementId = id;
+        _initializedRichEditorId = null;
+    }
+
+    private async Task FinishInlineTextEditAsync()
+    {
+        await CommitActiveRichEditorAsync();
+    }
+
+    private async Task CommitActiveRichEditorAsync()
+    {
+        if (!_editingTextElementId.HasValue) return;
+        var editingId = _editingTextElementId.Value;
+        var editingEl = Elements.FirstOrDefault(e => e.Id == editingId);
+
+        if (_initializedRichEditorId == editingId && editingEl is not null)
+        {
+            try
+            {
+                var committed = await JS.InvokeAsync<CommittedRichTextResult?>(
+                    "lavariInterop.moodBoard.commitRichEditor",
+                    _richEditorRef,
+                    BuildJsDefaultStyle(editingEl));
+                await JS.InvokeVoidAsync("lavariInterop.moodBoard.destroyRichEditor", _richEditorRef);
+
+                if (committed is not null)
+                {
+                    var runs = DeserializeRuns(committed.RunsJson);
+                    await UpdateElementAsync(editingId, x => x with
+                    {
+                        TextContent = committed.TextContent,
+                        RichTextRuns = runs
+                    });
+                }
+            }
+            catch (JSDisconnectedException) { }
+            catch (TaskCanceledException) { }
+        }
+
+        _editingTextElementId = null;
+        _initializedRichEditorId = null;
+    }
+
+    private async Task ToggleTextFormatAsync(string command)
+    {
+        if (!CanEdit || SelectedElement is not { ElementType: MoodBoardElementType.Text } sel) return;
+
+        if (_editingTextElementId == sel.Id && _initializedRichEditorId == sel.Id)
+        {
+            try
+            {
+                var res = await JS.InvokeAsync<RichFormatApplyResult>(
+                    "lavariInterop.moodBoard.applyRichFormat",
+                    _richEditorRef,
+                    command,
+                    null,
+                    BuildJsDefaultStyle(sel));
+                if (res.AppliedToSelection)
+                {
+                    var runs = DeserializeRuns(res.RunsJson);
+                    await UpdateElementAsync(sel.Id, x => x with { TextContent = res.TextContent, RichTextRuns = runs });
+                    return;
+                }
+            }
+            catch (JSDisconnectedException) { }
+            catch (TaskCanceledException) { }
+        }
+
+        // Apply to whole text element
+        var nextEl = command switch
+        {
+            "bold" => MoodBoardEditorHelper.ApplyWholeTextStyle(sel, e => e with { IsBold = !sel.IsBold }, r => r with { Bold = !sel.IsBold }),
+            "italic" => MoodBoardEditorHelper.ApplyWholeTextStyle(sel, e => e with { IsItalic = !sel.IsItalic }, r => r with { Italic = !sel.IsItalic }),
+            "underline" => MoodBoardEditorHelper.ApplyWholeTextStyle(sel, e => e with { IsUnderline = !sel.IsUnderline }, r => r with { Underline = !sel.IsUnderline }),
+            "strikethrough" => MoodBoardEditorHelper.ApplyWholeTextStyle(sel, e => e with { IsStrikethrough = !sel.IsStrikethrough }, r => r with { Strikethrough = !sel.IsStrikethrough }),
+            _ => sel
+        };
+
+        await UpdateElementAsync(sel.Id, _ => nextEl);
+        await SyncActiveRichEditorIfNeededAsync(nextEl);
+    }
+
+    private async Task ApplyTextColorAsync(string hexColor)
+    {
+        if (!CanEdit || SelectedElement is not { ElementType: MoodBoardElementType.Text } sel) return;
+        if (!MoodBoardTypography.IsValidHexColor(hexColor)) return;
+
+        if (_editingTextElementId == sel.Id && _initializedRichEditorId == sel.Id)
+        {
+            try
+            {
+                var res = await JS.InvokeAsync<RichFormatApplyResult>(
+                    "lavariInterop.moodBoard.applyRichFormat",
+                    _richEditorRef,
+                    "textColor",
+                    hexColor,
+                    BuildJsDefaultStyle(sel));
+                if (res.AppliedToSelection)
+                {
+                    await UpdateElementAsync(sel.Id, x => x with { TextContent = res.TextContent, RichTextRuns = DeserializeRuns(res.RunsJson) });
+                    return;
+                }
+            }
+            catch (JSDisconnectedException) { }
+            catch (TaskCanceledException) { }
+        }
+
+        var nextEl = MoodBoardEditorHelper.ApplyWholeTextStyle(sel, e => e with { TextColorHex = hexColor }, r => r with { TextColorHex = hexColor });
+        await UpdateElementAsync(sel.Id, _ => nextEl);
+        await SyncActiveRichEditorIfNeededAsync(nextEl);
+    }
+
+    private async Task ApplyHighlightColorAsync(string? hexColor)
+    {
+        if (!CanEdit || SelectedElement is not { ElementType: MoodBoardElementType.Text } sel) return;
+        if (hexColor is not null && !MoodBoardTypography.IsValidHexColor(hexColor)) return;
+
+        if (_editingTextElementId == sel.Id && _initializedRichEditorId == sel.Id)
+        {
+            try
+            {
+                var res = await JS.InvokeAsync<RichFormatApplyResult>(
+                    "lavariInterop.moodBoard.applyRichFormat",
+                    _richEditorRef,
+                    "highlight",
+                    hexColor,
+                    BuildJsDefaultStyle(sel));
+                if (res.AppliedToSelection)
+                {
+                    await UpdateElementAsync(sel.Id, x => x with { TextContent = res.TextContent, RichTextRuns = DeserializeRuns(res.RunsJson) });
+                    return;
+                }
+            }
+            catch (JSDisconnectedException) { }
+            catch (TaskCanceledException) { }
+        }
+
+        var nextEl = MoodBoardEditorHelper.ApplyWholeTextStyle(sel, e => e with { HighlightColorHex = hexColor }, r => r with { HighlightColorHex = hexColor });
+        await UpdateElementAsync(sel.Id, _ => nextEl);
+        await SyncActiveRichEditorIfNeededAsync(nextEl);
+    }
+
+    private async Task ApplyTextFontSizeAsync(int fontSizePx)
+    {
+        if (!CanEdit || SelectedElement is not { ElementType: MoodBoardElementType.Text } sel) return;
+        var clamped = Math.Clamp(fontSizePx, 8, 160);
+
+        if (_editingTextElementId == sel.Id && _initializedRichEditorId == sel.Id)
+        {
+            try
+            {
+                var res = await JS.InvokeAsync<RichFormatApplyResult>(
+                    "lavariInterop.moodBoard.applyRichFormat",
+                    _richEditorRef,
+                    "fontSize",
+                    clamped,
+                    BuildJsDefaultStyle(sel));
+                if (res.AppliedToSelection)
+                {
+                    await UpdateElementAsync(sel.Id, x => x with { TextContent = res.TextContent, RichTextRuns = DeserializeRuns(res.RunsJson) });
+                    return;
+                }
+            }
+            catch (JSDisconnectedException) { }
+            catch (TaskCanceledException) { }
+        }
+
+        var nextEl = MoodBoardEditorHelper.ApplyWholeTextStyle(sel, e => e with { FontSizePx = clamped }, r => r with { FontSizePx = clamped });
+        await UpdateElementAsync(sel.Id, _ => nextEl);
+        await SyncActiveRichEditorIfNeededAsync(nextEl);
+    }
+
+    private Task StepTextFontSizeAsync(int delta)
+        => SelectedElement is { ElementType: MoodBoardElementType.Text } sel
+            ? ApplyTextFontSizeAsync(sel.FontSizePx + delta)
+            : Task.CompletedTask;
+
+    private async Task ApplyTextFontFamilyAsync(string fontFamily)
+    {
+        if (!CanEdit || SelectedElement is not { ElementType: MoodBoardElementType.Text } sel) return;
+        if (!MoodBoardTypography.IsSupportedFontFamily(fontFamily)) return;
+
+        if (_editingTextElementId == sel.Id && _initializedRichEditorId == sel.Id)
+        {
+            try
+            {
+                var res = await JS.InvokeAsync<RichFormatApplyResult>(
+                    "lavariInterop.moodBoard.applyRichFormat",
+                    _richEditorRef,
+                    "fontFamily",
+                    fontFamily,
+                    BuildJsDefaultStyle(sel));
+                if (res.AppliedToSelection)
+                {
+                    await UpdateElementAsync(sel.Id, x => x with { TextContent = res.TextContent, RichTextRuns = DeserializeRuns(res.RunsJson) });
+                    return;
+                }
+            }
+            catch (JSDisconnectedException) { }
+            catch (TaskCanceledException) { }
+        }
+
+        var nextEl = MoodBoardEditorHelper.ApplyWholeTextStyle(sel, e => e with { FontFamily = fontFamily }, r => r with { FontFamily = fontFamily });
+        await UpdateElementAsync(sel.Id, _ => nextEl);
+        await SyncActiveRichEditorIfNeededAsync(nextEl);
+    }
+
+    private async Task SetTextBoxBackgroundAsync(string? hexColor)
+    {
+        if (!CanEdit || SelectedElement is not { ElementType: MoodBoardElementType.Text } sel) return;
+        if (hexColor is not null && !MoodBoardTypography.IsValidHexColor(hexColor)) return;
+        await UpdateElementAsync(sel.Id, e => e with { BackgroundColorHex = hexColor });
+    }
+
+    private async Task SetTextAlignAsync(string align)
+    {
+        if (!CanEdit || SelectedElement is not { ElementType: MoodBoardElementType.Text } sel) return;
+        if (!MoodBoardTypography.IsSupportedTextAlign(align)) return;
+        await UpdateElementAsync(sel.Id, e => e with { TextAlign = align });
+    }
+
+    private async Task SetLineHeightAsync(double lineHeight)
+    {
+        if (!CanEdit || SelectedElement is not { ElementType: MoodBoardElementType.Text } sel) return;
+        await UpdateElementAsync(sel.Id, e => e with { LineHeight = Math.Round(Math.Clamp(lineHeight, 0.9, 3.0), 2) });
+    }
+
+    private async Task UpdatePlainTextFromListAsync(Guid id, string newText)
+    {
+        if (!CanEdit) return;
+        await UpdateElementAsync(id, e => e with { TextContent = newText, RichTextRuns = null });
+        if (_editingTextElementId == id)
+        {
+            var updated = Elements.FirstOrDefault(e => e.Id == id);
+            if (updated is not null)
+            {
+                await SyncActiveRichEditorIfNeededAsync(updated);
+            }
+        }
+    }
+
+    private async Task SyncActiveRichEditorIfNeededAsync(MoodBoardElementDto el)
+    {
+        if (_editingTextElementId != el.Id || _initializedRichEditorId != el.Id) return;
+        try
+        {
+            var runsJson = JsonSerializer.Serialize(MoodBoardEditorHelper.GetEffectiveRuns(el), JsonOpts);
+            await JS.InvokeVoidAsync("lavariInterop.moodBoard.syncRichEditorContent", _richEditorRef, runsJson, BuildJsDefaultStyle(el));
+        }
+        catch (JSDisconnectedException) { }
+        catch (TaskCanceledException) { }
+    }
+
+    // --- JSInvokable Callbacks from Pointer Drag / Resize / Rotate / Crop / Rich Editor ---
+    [JSInvokable]
+    public async Task OnElementTransformCommitted(string elementId, double x, double y, double width, double height, double rotationDeg)
+    {
+        if (!CanEdit || !Guid.TryParse(elementId, out var id)) return;
+        _selectedElementId = id;
+        await UpdateElementAsync(id, e => e with
+        {
+            X = Math.Round(x, 1),
+            Y = Math.Round(y, 1),
+            Width = Math.Max(MoodBoardEditorHelper.MinElementSize, Math.Round(width, 1)),
+            Height = Math.Max(MoodBoardEditorHelper.MinElementSize, Math.Round(height, 1)),
+            RotationDeg = MoodBoardEditorHelper.NormalizeRotation(rotationDeg)
+        });
+        StateHasChanged();
+    }
+
+    [JSInvokable]
+    public Task OnCropDraftUpdated(double cx, double cy, double cw, double ch)
+    {
+        _cropDraftX = Math.Clamp(cx, 0.0, 0.95);
+        _cropDraftY = Math.Clamp(cy, 0.0, 0.95);
+        _cropDraftW = Math.Clamp(cw, 0.05, 1.0 - _cropDraftX);
+        _cropDraftH = Math.Clamp(ch, 0.05, 1.0 - _cropDraftY);
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    [JSInvokable]
+    public async Task OnRichTextEdited(string elementId, string textContent, string runsJson)
+    {
+        if (!CanEdit || !Guid.TryParse(elementId, out var id)) return;
+        var runs = DeserializeRuns(runsJson);
+        await UpdateElementAsync(id, e => e with { TextContent = textContent, RichTextRuns = runs });
+        StateHasChanged();
+    }
+
+    [JSInvokable]
+    public async Task OnRichShortcutToggle(string elementId, string command)
+    {
+        if (!CanEdit || !Guid.TryParse(elementId, out var id)) return;
+        _selectedElementId = id;
+        await ToggleTextFormatAsync(command);
+        StateHasChanged();
+    }
+
+    [JSInvokable]
+    public async Task OnFinishInlineTextEdit()
+    {
+        await CommitActiveRichEditorAsync();
+        StateHasChanged();
+    }
+
+    // --- Helpers ---
+    private async Task UpdateElementAsync(Guid id, Func<MoodBoardElementDto, MoodBoardElementDto> mutator)
+    {
+        var idx = Elements.FindIndex(x => x.Id == id);
+        if (idx < 0) return;
+        var next = Elements.ToList();
+        next[idx] = mutator(next[idx]);
+        await EmitElementsChangedAsync(next);
+    }
+
+    private async Task EmitElementsChangedAsync(List<MoodBoardElementDto> next)
+    {
+        Elements = next;
+        await ElementsChanged.InvokeAsync(next);
+    }
+
+    private static object BuildJsDefaultStyle(MoodBoardElementDto el) => new
+    {
+        bold = el.IsBold,
+        italic = el.IsItalic,
+        underline = el.IsUnderline,
+        strikethrough = el.IsStrikethrough,
+        fontSizePx = el.FontSizePx,
+        fontFamily = el.FontFamily,
+        textColorHex = el.TextColorHex,
+        highlightColorHex = el.HighlightColorHex
+    };
+
+    private static IReadOnlyList<MoodBoardTextRunDto>? DeserializeRuns(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            var runs = JsonSerializer.Deserialize<MoodBoardTextRunDto[]>(json, JsonOpts);
+            return runs is { Length: > 0 } ? runs : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static string NormalizeColorForPicker(string? hex, string fallback)
+        => !string.IsNullOrWhiteSpace(hex) && hex.Length == 7 && MoodBoardTypography.IsValidHexColor(hex) ? hex : fallback;
+
+    private static string FmtPct(double value)
+        => value.ToString("0.####", CultureInfo.InvariantCulture);
+
+    private static double ParseDouble(object? val, double fallback)
+        => double.TryParse(val?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? d : fallback;
+
+    private sealed record CommittedRichTextResult(string TextContent, string RunsJson);
+    private sealed record RichFormatApplyResult(bool AppliedToSelection, string TextContent, string? RunsJson);
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_stageAttached)
+        {
+            try
+            {
+                await JS.InvokeVoidAsync("lavariInterop.moodBoard.detachStage", _stageRef);
+            }
+            catch (JSDisconnectedException) { }
+            catch (TaskCanceledException) { }
+        }
+        _dotNetRef?.Dispose();
+    }
+}

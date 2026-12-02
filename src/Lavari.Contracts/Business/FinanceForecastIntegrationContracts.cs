@@ -39,6 +39,7 @@ public sealed record FinancialDocumentDto
     public required FinancialDocumentType DocumentType { get; init; }
     public required string DocumentNumber { get; init; }
     public required string Status { get; init; } // Draft, Issued, Void
+    public bool IsPaid { get; init; }
     public required string CalculationMode { get; init; } // LineCalculated, ManualOverride, TotalOnly
     public required string Currency { get; init; }
     public required int TaxBasisPoints { get; init; }
@@ -67,6 +68,32 @@ public sealed record FinancialDocumentDto
     public required string ConcurrencyToken { get; init; }
     public required IReadOnlyList<FinancialDocumentLineDto> Lines { get; init; }
     public required IReadOnlyList<FinancialDocumentAdjustmentDto> Adjustments { get; init; }
+}
+
+public sealed record LineItemFinancialStatusDto
+{
+    public required Guid JobLineItemId { get; init; }
+    public bool? DoNotQuote { get; init; }
+    public string? QuoteSettingsToken { get; init; }
+    public bool? IsQuoted { get; init; }
+    public bool? IsRequoteable { get; init; }
+    public bool? IsInvoiced { get; init; }
+    public bool? IsInvoiceComplete { get; init; }
+}
+
+public sealed record SetLineItemQuoteExclusionRequest
+{
+    public bool DoNotQuote { get; init; }
+    public string? ConcurrencyToken { get; init; }
+    public Guid? LeaseId { get; init; }
+    public long? FencingVersion { get; init; }
+}
+
+public sealed record MarkInvoicePaidRequest
+{
+    public required string ConcurrencyToken { get; init; }
+    public Guid? LeaseId { get; init; }
+    public long? FencingVersion { get; init; }
 }
 
 public sealed record SaveFinancialDocumentLineInput
@@ -316,6 +343,7 @@ public sealed record SupplierCaptureRequest
     public required string SourceUrl { get; init; }
     public string PageTextContent { get; init; } = string.Empty;
     public string? Prompt { get; init; }
+    public string? CurrencyHint { get; init; }
     public bool UseGemini { get; init; }
     public bool UserConfirmedConsent { get; init; }
     public bool UserConfirmedProviderConsent { get; init; }

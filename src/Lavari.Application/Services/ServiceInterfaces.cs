@@ -94,6 +94,19 @@ public interface ITimeTrackingService
     Task RestoreAsync(Guid timeEntryId, string concurrencyToken, CancellationToken ct = default);
 }
 
+public interface ISupplierService
+{
+    Task<PagedResult<SupplierDto>> ListAsync(PagedRequest request, CancellationToken ct = default);
+    Task<SupplierDto> CreateAsync(UpsertSupplierRequest request, CancellationToken ct = default);
+    Task<SupplierDto> UpdateAsync(Guid id, UpsertSupplierRequest request, CancellationToken ct = default);
+    Task SoftDeleteAsync(Guid id, string concurrencyToken, CancellationToken ct = default);
+    Task RestoreAsync(Guid id, string concurrencyToken, CancellationToken ct = default);
+    Task<PagedResult<SupplierProductDto>> ListProductsAsync(Guid supplierId, PagedRequest request, CancellationToken ct = default);
+    Task<SupplierProductMatchesDto> ListProductMatchesAsync(Guid supplierId, int offset, int pageSize, CancellationToken ct = default);
+    Task SetProductSupplierAsync(Guid productId, SetProductSupplierRequest request, CancellationToken ct = default);
+    Task<PagedResult<AuditEntryDto>> HistoryAsync(Guid id, PagedRequest request, CancellationToken ct = default);
+}
+
 public interface IProductAndLineItemService
 {
     Task<PagedResult<ProductDto>> ListProductsAsync(PagedRequest request, CancellationToken ct = default);
@@ -104,6 +117,8 @@ public interface IProductAndLineItemService
     Task<ProductVariantDto> AddVariantAsync(Guid productId, UpsertProductVariantRequest request, CancellationToken ct = default);
 
     Task<IReadOnlyList<JobLineItemDto>> ListJobLineItemsAsync(Guid jobId, CancellationToken ct = default);
+    Task<IReadOnlyList<LineItemProcurementDto>> ListLineItemProcurementAsync(Guid jobId, CancellationToken ct = default);
+    Task<LineItemProcurementDto> UpdateLineItemProcurementAsync(Guid id, UpdateLineItemProcurementRequest request, CancellationToken ct = default);
     Task<JobLineItemDto> AddJobLineItemAsync(Guid jobId, UpsertJobLineItemRequest request, CancellationToken ct = default);
     Task<JobLineItemDto> UpdateJobLineItemAsync(Guid id, UpsertJobLineItemRequest request, CancellationToken ct = default);
     Task SoftDeleteJobLineItemAsync(Guid id, string concurrencyToken, Guid? leaseId, long? fencingVersion, CancellationToken ct = default);
@@ -119,7 +134,9 @@ public sealed record ProcessedImageResult(
     byte[] ThumbnailBytes,
     int ThumbWidth,
     int ThumbHeight,
-    bool WasDownscaled);
+    bool WasDownscaled,
+    string ThumbnailContentType = "image/jpeg",
+    string ThumbnailExtension = ".jpg");
 
 public interface IImageProcessingService
 {
@@ -142,7 +159,21 @@ public interface IImageLibraryService
         ReadOnlyMemory<byte> rawBytes,
         string? declaredContentType,
         CancellationToken ct = default);
+    Task<ImageAssetDto> UploadForLineItemAsync(
+        string title,
+        string? description,
+        string? sourceProvenance,
+        bool rightsConfirmed,
+        bool isGlobalLibrary,
+        Guid? clientId,
+        Guid jobId,
+        Guid? productId,
+        Guid jobLineItemId,
+        ReadOnlyMemory<byte> rawBytes,
+        string? declaredContentType,
+        CancellationToken ct = default);
     Task<ImageAssetDto> AddAssociationAsync(Guid imageAssetId, Guid? clientId, Guid? jobId, Guid? productId, ImageAssociationType associationType, CancellationToken ct = default);
+    Task<ImageAssetDto> AddLineItemAssociationAsync(Guid imageAssetId, Guid? clientId, Guid jobId, Guid? productId, Guid jobLineItemId, CancellationToken ct = default);
     Task<(byte[] Bytes, string ContentType)> ReadImageBytesAsync(Guid imageAssetId, bool thumbnail, CancellationToken ct = default);
     Task SoftDeleteAsync(Guid imageAssetId, string concurrencyToken, CancellationToken ct = default);
     Task RestoreAsync(Guid imageAssetId, string concurrencyToken, CancellationToken ct = default);
@@ -170,7 +201,11 @@ public interface IFinancialDocumentService
     Task<FinancialDocumentDto> ConvertQuoteToInvoiceAsync(Guid quoteId, CancellationToken ct = default);
     Task<GeneratedArtifactDto> GenerateDocxAsync(Guid documentId, bool isDraft, CancellationToken ct = default);
     Task<GeneratedArtifactDto> SaveAsPdfAsync(Guid documentId, bool isDraft, CancellationToken ct = default);
-    Task<FinancialDocumentDto> IssueAsync(Guid documentId, string concurrencyToken, Guid? leaseId, long? fencingVersion, CancellationToken ct = default);
+    Task<FinancialDocumentDto> IssueAsync(Guid documentId, string concurrencyToken, Guid? leaseId, long? fencingVersion, Guid? jobLeaseId = null, long? jobFencingVersion = null, CancellationToken ct = default);
+    Task<FinancialDocumentDto> MarkPaidAsync(Guid documentId, MarkInvoicePaidRequest request, CancellationToken ct = default);
+    Task<IReadOnlyList<LineItemFinancialStatusDto>> ListLineItemFinancialStatusAsync(Guid jobId, CancellationToken ct = default);
+    Task<LineItemFinancialStatusDto> SetLineItemQuoteExclusionAsync(Guid itemId, SetLineItemQuoteExclusionRequest request, CancellationToken ct = default);
+    Task<IReadOnlyList<AuditEntryDto>> GetDocumentHistoryAsync(Guid documentId, CancellationToken ct = default);
     Task<IReadOnlyList<GeneratedArtifactDto>> ListArtifactsAsync(Guid jobId, ArtifactSourceType? sourceType = null, Guid? sourceId = null, CancellationToken ct = default);
     Task<(byte[] Bytes, string ContentType, string FileName)> DownloadArtifactAsync(Guid artifactId, CancellationToken ct = default);
 

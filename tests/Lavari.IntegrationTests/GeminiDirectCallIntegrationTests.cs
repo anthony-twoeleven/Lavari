@@ -85,6 +85,7 @@ public sealed class GeminiDirectCallIntegrationTests : IDisposable
             SourceUrl = "https://supplier.example/magnus",
             PageTextContent = string.Empty,
             Prompt = "Extract the price, image URL, concise description and selected finish.",
+            CurrencyHint = "AUD",
             UseGemini = true,
             UserConfirmedConsent = true,
             UserConfirmedProviderConsent = true
@@ -108,6 +109,7 @@ public sealed class GeminiDirectCallIntegrationTests : IDisposable
 
         Assert.Contains("Private supplier detail", _provider.Request!.Input);
         Assert.Contains(imageUrl, _provider.Request.Input);
+        Assert.Contains("\"currencyHint\":\"AUD\"", _provider.Request.Input);
         await using var auditScope = _factory.Services.CreateAsyncScope();
         var db = auditScope.ServiceProvider.GetRequiredService<LavariDbContext>();
         var reservation = await db.AiSpendReservations.SingleAsync();

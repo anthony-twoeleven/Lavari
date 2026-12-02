@@ -64,9 +64,11 @@ public sealed class LavariDbContext : DbContext
     public DbSet<TimeEntryEntity> TimeEntries => Set<TimeEntryEntity>();
     public DbSet<TimeIntervalEntity> TimeIntervals => Set<TimeIntervalEntity>();
 
+    public DbSet<SupplierEntity> Suppliers => Set<SupplierEntity>();
     public DbSet<ProductEntity> Products => Set<ProductEntity>();
     public DbSet<ProductVariantEntity> ProductVariants => Set<ProductVariantEntity>();
     public DbSet<JobLineItemEntity> JobLineItems => Set<JobLineItemEntity>();
+    public DbSet<LineItemProcurementEntity> LineItemProcurements => Set<LineItemProcurementEntity>();
     public DbSet<ImageAssetEntity> ImageAssets => Set<ImageAssetEntity>();
     public DbSet<ImageAssociationEntity> ImageAssociations => Set<ImageAssociationEntity>();
     public DbSet<MoodBoardEntity> MoodBoards => Set<MoodBoardEntity>();
@@ -74,6 +76,9 @@ public sealed class LavariDbContext : DbContext
     public DbSet<MoodBoardElementEntity> MoodBoardElements => Set<MoodBoardElementEntity>();
 
     public DbSet<FinancialDocumentEntity> FinancialDocuments => Set<FinancialDocumentEntity>();
+    public DbSet<LineItemQuoteSettingsEntity> LineItemQuoteSettings => Set<LineItemQuoteSettingsEntity>();
+    public DbSet<LineItemFinancialLinkEntity> LineItemFinancialLinks => Set<LineItemFinancialLinkEntity>();
+    public DbSet<InvoicePaidEntity> InvoicePayments => Set<InvoicePaidEntity>();
     public DbSet<FinancialDocumentLineEntity> FinancialDocumentLines => Set<FinancialDocumentLineEntity>();
     public DbSet<FinancialDocumentAdjustmentEntity> FinancialDocumentAdjustments => Set<FinancialDocumentAdjustmentEntity>();
     public DbSet<FinancialDocumentSnapshotEntity> FinancialDocumentSnapshots => Set<FinancialDocumentSnapshotEntity>();
@@ -89,6 +94,8 @@ public sealed class LavariDbContext : DbContext
     public DbSet<ForecastSnapshotEntity> ForecastSnapshots => Set<ForecastSnapshotEntity>();
     public DbSet<LlmExtractionDraftEntity> LlmExtractionDrafts => Set<LlmExtractionDraftEntity>();
     public DbSet<SupplierExtractionWorkEntity> SupplierExtractionWork => Set<SupplierExtractionWorkEntity>();
+    public DbSet<LineItemImageImportWorkEntity> LineItemImageImportWork => Set<LineItemImageImportWorkEntity>();
+    public DbSet<SupplierProductImageImportWorkEntity> SupplierProductImageImportWork => Set<SupplierProductImageImportWorkEntity>();
     public DbSet<AiSpendReservationEntity> AiSpendReservations => Set<AiSpendReservationEntity>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -106,6 +113,28 @@ public sealed class LavariDbContext : DbContext
         {
             e.HasIndex(x => x.DraftId).IsUnique();
             e.HasIndex(x => new { x.State, x.CreatedAtUtc });
+        });
+
+        modelBuilder.Entity<LineItemImageImportWorkEntity>(e =>
+        {
+            e.HasIndex(x => x.JobLineItemId);
+            e.HasIndex(x => new { x.State, x.NextAttemptAtUtc });
+            e.Property(x => x.CorrelationId).HasMaxLength(128);
+            e.Property(x => x.LineItemTitle).HasMaxLength(500);
+            e.Property(x => x.State).HasMaxLength(32);
+            e.Property(x => x.WorkerClaimId).HasMaxLength(64);
+            e.Property(x => x.LastErrorSummary).HasMaxLength(500);
+        });
+
+        modelBuilder.Entity<SupplierProductImageImportWorkEntity>(e =>
+        {
+            e.HasIndex(x => x.ProductId);
+            e.HasIndex(x => new { x.State, x.NextAttemptAtUtc });
+            e.Property(x => x.CorrelationId).HasMaxLength(128);
+            e.Property(x => x.ProductTitle).HasMaxLength(500);
+            e.Property(x => x.State).HasMaxLength(32);
+            e.Property(x => x.WorkerClaimId).HasMaxLength(64);
+            e.Property(x => x.LastErrorSummary).HasMaxLength(500);
         });
 
         // Configure soft-delete filters, concurrency tokens and UTC ISO converters uniformly across all entities.
@@ -262,8 +291,17 @@ public sealed class LavariDbContext : DbContext
         });
 
         // Products, Line Items, Images, Mood Boards
-        modelBuilder.Entity<ProductEntity>()
-            .HasIndex(x => x.PrimaryImageAssetId);
+        modelBuilder.Entity<SupplierEntity>(e =>
+        {
+            e.Property(x => x.Name).HasMaxLength(200);
+            e.HasIndex(x => x.Name);
+        });
+
+        modelBuilder.Entity<ProductEntity>(e =>
+        {
+            e.HasIndex(x => x.PrimaryImageAssetId);
+            e.HasOne(x => x.Supplier).WithMany().HasForeignKey(x => x.SupplierId).OnDelete(DeleteBehavior.Restrict);
+        });
 
         modelBuilder.Entity<ProductVariantEntity>(e =>
         {
@@ -273,9 +311,18 @@ public sealed class LavariDbContext : DbContext
 
         modelBuilder.Entity<JobLineItemEntity>(e =>
         {
+            e.Property(x => x.Sku).HasMaxLength(100);
             e.HasOne(x => x.Job).WithMany().HasForeignKey(x => x.JobId).OnDelete(DeleteBehavior.Restrict);
             e.HasIndex(x => x.JobId);
             e.HasIndex(x => x.ImageAssetId);
+        });
+
+        modelBuilder.Entity<LineItemProcurementEntity>(e =>
+        {
+            e.HasOne(x => x.JobLineItem).WithMany().HasForeignKey(x => x.JobLineItemId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => x.JobLineItemId).IsUnique();
+            e.Property(x => x.ProcurementNotes).HasMaxLength(2000);
+            e.Property(x => x.UnavailableReason).HasMaxLength(2000);
         });
 
         modelBuilder.Entity<ImageAssetEntity>(e =>
@@ -291,6 +338,7 @@ public sealed class LavariDbContext : DbContext
         {
             e.HasOne(x => x.ImageAsset).WithMany(i => i.Associations).HasForeignKey(x => x.ImageAssetId).OnDelete(DeleteBehavior.Restrict);
             e.HasIndex(x => new { x.ImageAssetId, x.JobId, x.ClientId });
+            e.HasIndex(x => x.JobLineItemId);
         });
 
         modelBuilder.Entity<MoodBoardEntity>(e =>
@@ -310,6 +358,13 @@ public sealed class LavariDbContext : DbContext
             e.HasOne(x => x.Canvas).WithMany(c => c.Elements).HasForeignKey(x => x.CanvasId).OnDelete(DeleteBehavior.Restrict);
             e.HasIndex(x => new { x.CanvasId, x.ZIndex });
             e.HasIndex(x => x.ImageAssetId);
+            e.Property(x => x.CropWidth).HasDefaultValue(1.0);
+            e.Property(x => x.CropHeight).HasDefaultValue(1.0);
+            e.Property(x => x.FontFamily).HasMaxLength(32).HasDefaultValue("Sans");
+            e.Property(x => x.TextAlign).HasMaxLength(16).HasDefaultValue("left");
+            e.Property(x => x.HighlightColorHex).HasMaxLength(16);
+            e.Property(x => x.BackgroundColorHex).HasMaxLength(16);
+            e.Property(x => x.LineHeight).HasDefaultValue(1.35);
         });
 
         // Financial Documents, Procurement, Receipts
@@ -318,6 +373,26 @@ public sealed class LavariDbContext : DbContext
             e.HasOne(x => x.Job).WithMany().HasForeignKey(x => x.JobId).OnDelete(DeleteBehavior.Restrict);
             e.HasIndex(x => new { x.DocumentType, x.DocumentNumber }).IsUnique();
             e.HasIndex(x => x.JobId);
+        });
+
+        modelBuilder.Entity<LineItemQuoteSettingsEntity>(e =>
+        {
+            e.HasOne(x => x.JobLineItem).WithMany().HasForeignKey(x => x.JobLineItemId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => x.JobLineItemId).IsUnique();
+        });
+
+        modelBuilder.Entity<LineItemFinancialLinkEntity>(e =>
+        {
+            e.HasOne(x => x.JobLineItem).WithMany().HasForeignKey(x => x.JobLineItemId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne(x => x.FinancialDocument).WithMany().HasForeignKey(x => x.FinancialDocumentId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.FinancialDocumentId, x.JobLineItemId }).IsUnique();
+            e.HasIndex(x => x.JobLineItemId);
+            e.Property(x => x.SourceEntityVersion).HasMaxLength(64).IsRequired();
+        });
+
+        modelBuilder.Entity<InvoicePaidEntity>(e =>
+        {
+            e.HasOne(x => x.FinancialDocument).WithOne(x => x.Paid).HasForeignKey<InvoicePaidEntity>(x => x.FinancialDocumentId).OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<FinancialDocumentLineEntity>(e =>

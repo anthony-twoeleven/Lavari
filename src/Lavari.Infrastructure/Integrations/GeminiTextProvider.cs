@@ -1,12 +1,27 @@
 using System.Text.Json;
 using Lavari.Application.Abstractions;
 using Lavari.Domain.Errors;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Lavari.Infrastructure.Integrations;
 
-internal sealed class GeminiTextProvider(GeminiApiClient client) : IGenerativeTextProvider
+internal sealed class GeminiTextProvider : IGenerativeTextProvider
 {
     private const int MaxResponseBytes = 131072;
+    private readonly GeminiApiClient _client;
+    private readonly ILogger<GeminiTextProvider> _logger;
+
+    public GeminiTextProvider(GeminiApiClient client)
+        : this(client, NullLogger<GeminiTextProvider>.Instance)
+    {
+    }
+
+    public GeminiTextProvider(GeminiApiClient client, ILogger<GeminiTextProvider> logger)
+    {
+        _client = client;
+        _logger = logger;
+    }
 
     public async Task<GenerativeTextResponse> GenerateAsync(GenerativeTextRequest request, CancellationToken ct = default)
     {
@@ -33,7 +48,7 @@ internal sealed class GeminiTextProvider(GeminiApiClient client) : IGenerativeTe
 
         try
         {
-            using var document = await client.GenerateAsync(request.Model, body, MaxResponseBytes, ct);
+            using var document = await _client.GenerateAsync(request.Model, body, MaxResponseBytes, ct);
             var root = document.RootElement;
             var parts = GeminiApiClient.GetCandidateParts(root);
             if (parts.GetArrayLength() != 1 || !parts[0].TryGetProperty("text", out var textElement) ||
@@ -52,9 +67,23 @@ internal sealed class GeminiTextProvider(GeminiApiClient client) : IGenerativeTe
                 TotalTokens = GeminiApiClient.ReadTokens(root, "totalTokenCount")
             };
         }
-        catch (InvalidOperationException)
+        catch (InvalidOperationException ex)
         {
-            throw GeminiApiClient.Failure();
+            var failure = GeminiApiClient.Failure(externalExceptionType: ex.GetType().Name);
+            LogFailure(failure, ex.GetType().Name);
+            throw failure;
+        }
+        catch (ExternalIntegrationServiceException ex)
+        {
+            LogFailure(ex, ex.GetType().Name);
+            throw;
         }
     }
+
+    private void LogFailure(ExternalIntegrationServiceException exception, string? exceptionType)
+        => ExternalServiceLogging.LogFailure(
+            _logger, "Gemini", "GenerateText",
+            exception.FailureClassification,
+            statusCode: exception.StatusCode,
+            exceptionType: exception.ExternalExceptionType ?? exceptionType);
 }

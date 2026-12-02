@@ -46,6 +46,41 @@ public sealed class PersistenceAndLockingTests : IDisposable
     }
 
     [Fact]
+    public async Task SupplierMigration_PreservesExistingProductsAndEnforcesForeignKey()
+    {
+        await using var db = CreateDbContext();
+        await db.Database.ExecuteSqlRawAsync("PRAGMA foreign_keys = ON");
+        await db.GetService<IMigrator>().MigrateAsync("20261201035123_AddMoodBoardElementTransformsAndRichText");
+        var productId = Guid.NewGuid();
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO Products
+                (Id, Name, SupplierName, SupplierUrl, Currency, CostCents, RrpCents, AttributesSchemaVersion,
+                 AttributesJson, VariantIdentifierKeysJson, SourceImageUrlsJson, CreatedAtUtc, CreatedBy, UpdatedAtUtc, UpdatedBy, ConcurrencyToken)
+            VALUES
+                ({productId}, 'Existing product', 'Old supplier', 'https://example.test/item', 'AUD', 0, 0, 2,
+                 '[]', '[]', '[]', '2026-11-25T10:00:00.0000000Z', 'test', '2026-11-25T10:00:00.0000000Z', 'test', 'old-token')
+            """);
+        var variantId = Guid.NewGuid();
+        var emptyObject = "{}";
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO ProductVariants
+                (Id, ProductId, VariantName, IdentifierValuesJson, AttributesJson, Currency, CostCents, RrpCents,
+                 CreatedAtUtc, CreatedBy, UpdatedAtUtc, UpdatedBy, ConcurrencyToken)
+            VALUES
+                ({variantId}, {productId}, 'Existing variant', {emptyObject}, '[]', 'AUD', 0, 0,
+                 '2026-11-25T10:00:00.0000000Z', 'test', '2026-11-25T10:00:00.0000000Z', 'test', 'old-variant-token')
+            """);
+        await db.Database.MigrateAsync();
+        var product = await db.Products.SingleAsync(p => p.Id == productId);
+        Assert.Null(product.SupplierId);
+        Assert.Equal("Old supplier", product.SupplierName);
+        Assert.Equal("https://example.test/item", product.SupplierUrl);
+        Assert.True(await db.ProductVariants.AnyAsync(v => v.Id == variantId && v.ProductId == productId));
+        product.SupplierId = Guid.NewGuid();
+        await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+    }
+
+    [Fact]
     public async Task AiImageSourceMigration_PreservesExistingImagesAndAuditsDerivedRelationships()
     {
         await using var db = CreateDbContext();

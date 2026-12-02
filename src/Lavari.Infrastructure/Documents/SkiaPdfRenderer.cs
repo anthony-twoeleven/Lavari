@@ -277,6 +277,12 @@ public sealed class SkiaPdfRenderer : IPdfRenderer
                     offsetX + (float)((el.X + el.Width) * scale),
                     offsetY + (float)((el.Y + el.Height) * scale));
 
+                pdfCanvas.Save();
+                if (Math.Abs(el.RotationDeg) > 0.01)
+                {
+                    pdfCanvas.RotateDegrees((float)el.RotationDeg, rect.MidX, rect.MidY);
+                }
+
                 if (el.ElementType == MoodBoardElementType.Image &&
                     el.ImageAssetId.HasValue &&
                     imageBytesByAssetId.TryGetValue(el.ImageAssetId.Value, out var imgBytes))
@@ -284,24 +290,24 @@ public sealed class SkiaPdfRenderer : IPdfRenderer
                     using var img = SKImage.FromEncodedData(imgBytes);
                     if (img is not null)
                     {
-                        var imgScale = Math.Min(rect.Width / img.Width, rect.Height / img.Height);
-                        var iw = img.Width * imgScale;
-                        var ih = img.Height * imgScale;
-                        var dest = new SKRect(
-                            rect.Left + (rect.Width - iw) / 2f,
-                            rect.Top + (rect.Height - ih) / 2f,
-                            rect.Left + (rect.Width + iw) / 2f,
-                            rect.Top + (rect.Height + ih) / 2f);
-                        pdfCanvas.DrawImage(img, dest, HighQualitySampling);
+                        var cropX = Math.Clamp(el.CropX, 0.0, 0.95);
+                        var cropY = Math.Clamp(el.CropY, 0.0, 0.95);
+                        var cropW = Math.Clamp(el.CropWidth <= 0 ? 1.0 : el.CropWidth, 0.05, 1.0 - cropX);
+                        var cropH = Math.Clamp(el.CropHeight <= 0 ? 1.0 : el.CropHeight, 0.05, 1.0 - cropY);
+                        var srcRect = new SKRect(
+                            (float)(cropX * img.Width),
+                            (float)(cropY * img.Height),
+                            (float)((cropX + cropW) * img.Width),
+                            (float)((cropY + cropH) * img.Height));
+                        pdfCanvas.DrawImage(img, srcRect, rect, HighQualitySampling);
                     }
                 }
-                else if (el.ElementType == MoodBoardElementType.Text &&
-                         !string.IsNullOrWhiteSpace(el.TextContent))
+                else if (el.ElementType == MoodBoardElementType.Text)
                 {
-                    using var textFont = new SKFont(Typefaces.Normal, Math.Max(7f, (float)(el.FontSizePx * scale)));
-                    using var textPaint = new SKPaint { Color = ParseColor(el.TextColorHex, brandText), IsAntialias = true };
-                    DrawLeft(pdfCanvas, el.TextContent, rect.Left + 4, rect.Top + textFont.Size + 4, textFont, textPaint);
+                    RenderRichTextElement(pdfCanvas, el, rect, scale, brandText);
                 }
+
+                pdfCanvas.Restore();
             }
 
             pdf.EndPage();
@@ -312,10 +318,279 @@ public sealed class SkiaPdfRenderer : IPdfRenderer
         return data.ToArray();
     }
 
+    private static void RenderRichTextElement(
+        SKCanvas pdfCanvas,
+        MoodBoardElementDto el,
+        SKRect rect,
+        float scale,
+        SKColor fallbackTextColor)
+    {
+        if (!string.IsNullOrWhiteSpace(el.BackgroundColorHex) &&
+            SKColor.TryParse(el.BackgroundColorHex, out var boxBg))
+        {
+            using var boxBgPaint = new SKPaint { Color = boxBg, Style = SKPaintStyle.Fill, IsAntialias = true };
+            pdfCanvas.DrawRect(rect, boxBgPaint);
+        }
+
+        var runs = el.RichTextRuns is { Count: > 0 }
+            ? el.RichTextRuns
+            : string.IsNullOrEmpty(el.TextContent)
+                ? []
+                : [new MoodBoardTextRunDto
+                {
+                    Text = el.TextContent,
+                    Bold = el.IsBold,
+                    Italic = el.IsItalic,
+                    Underline = el.IsUnderline,
+                    Strikethrough = el.IsStrikethrough,
+                    FontSizePx = el.FontSizePx,
+                    FontFamily = el.FontFamily,
+                    TextColorHex = el.TextColorHex,
+                    HighlightColorHex = el.HighlightColorHex
+                }];
+
+        if (runs.Count == 0)
+        {
+            return;
+        }
+
+        pdfCanvas.ClipRect(rect);
+        var pad = Math.Max(3f, 8f * scale);
+        var maxLineWidth = Math.Max(10f, rect.Width - (pad * 2));
+        var defaultColor = ParseColor(el.TextColorHex, fallbackTextColor);
+        var lineHeightMult = (float)(el.LineHeight is >= 0.9 and <= 3.0 ? el.LineHeight : 1.35);
+
+        // Break runs into logical paragraphs (on '\n') and tokens (words + spaces)
+        var paragraphs = new List<List<StyledToken>> { new() };
+        foreach (var run in runs)
+        {
+            var fontSizePt = Math.Max(6f, (run.FontSizePx ?? el.FontSizePx) * scale);
+            var family = run.FontFamily ?? el.FontFamily;
+            var typeface = Typefaces.Resolve(family, run.Bold, run.Italic);
+            var color = ParseColor(run.TextColorHex, defaultColor);
+            SKColor? highlight = !string.IsNullOrWhiteSpace(run.HighlightColorHex) && SKColor.TryParse(run.HighlightColorHex, out var hl)
+                ? hl
+                : null;
+
+            var normalizedText = (run.Text ?? string.Empty).Replace("\r\n", "\n").Replace('\r', '\n');
+            var parts = normalizedText.Split('\n');
+            for (var pIdx = 0; pIdx < parts.Length; pIdx++)
+            {
+                if (pIdx > 0)
+                {
+                    paragraphs.Add(new List<StyledToken>());
+                }
+
+                var segment = parts[pIdx];
+                if (segment.Length == 0)
+                {
+                    continue;
+                }
+
+                var idx = 0;
+                while (idx < segment.Length)
+                {
+                    var isSpace = char.IsWhiteSpace(segment[idx]);
+                    var start = idx;
+                    while (idx < segment.Length && char.IsWhiteSpace(segment[idx]) == isSpace)
+                    {
+                        idx++;
+                    }
+                    var tokenText = segment[start..idx];
+                    paragraphs[^1].Add(new StyledToken(
+                        tokenText,
+                        isSpace,
+                        typeface,
+                        fontSizePt,
+                        color,
+                        highlight,
+                        run.Underline,
+                        run.Strikethrough));
+                }
+            }
+        }
+
+        // Word-wrap each paragraph into visual lines
+        var visualLines = new List<(List<MeasuredToken> Tokens, float TotalWidth, float MaxFontSize, bool IsLastLineOfParagraph)>();
+        foreach (var para in paragraphs)
+        {
+            if (para.Count == 0)
+            {
+                visualLines.Add((new List<MeasuredToken>(), 0f, Math.Max(6f, el.FontSizePx * scale), true));
+                continue;
+            }
+
+            var currentLine = new List<MeasuredToken>();
+            float currentWidth = 0f;
+            float maxFont = 0f;
+
+            foreach (var tok in para)
+            {
+                using var font = new SKFont(tok.Typeface, tok.FontSizePt);
+                var width = font.MeasureText(tok.Text);
+
+                if (currentLine.Count > 0 && !tok.IsSpace && currentWidth + width > maxLineWidth)
+                {
+                    TrimTrailingSpace(currentLine, ref currentWidth);
+                    visualLines.Add((currentLine, currentWidth, maxFont > 0 ? maxFont : Math.Max(6f, el.FontSizePx * scale), false));
+                    currentLine = new List<MeasuredToken>();
+                    currentWidth = 0f;
+                    maxFont = 0f;
+                }
+
+                if (currentLine.Count == 0 && tok.IsSpace)
+                {
+                    continue;
+                }
+
+                currentLine.Add(new MeasuredToken(tok, width));
+                currentWidth += width;
+                if (tok.FontSizePt > maxFont) maxFont = tok.FontSizePt;
+            }
+
+            TrimTrailingSpace(currentLine, ref currentWidth);
+            visualLines.Add((currentLine, currentWidth, maxFont > 0 ? maxFont : Math.Max(6f, el.FontSizePx * scale), true));
+        }
+
+        float cursorY = rect.Top + pad;
+        foreach (var (tokens, totalWidth, maxFontSize, isLastLine) in visualLines)
+        {
+            var lineAdvance = maxFontSize * lineHeightMult;
+            var baselineY = cursorY + maxFontSize;
+            if (cursorY > rect.Bottom)
+            {
+                break;
+            }
+
+            var spaceTokens = tokens.Count(t => t.Token.IsSpace);
+            var extraSpacePerGap = 0f;
+            float startX = rect.Left + pad;
+
+            switch (el.TextAlign)
+            {
+                case MoodBoardTypography.AlignCenter:
+                    startX = rect.Left + pad + Math.Max(0f, (maxLineWidth - totalWidth) / 2f);
+                    break;
+                case MoodBoardTypography.AlignRight:
+                    startX = rect.Left + pad + Math.Max(0f, maxLineWidth - totalWidth);
+                    break;
+                case MoodBoardTypography.AlignJustify when !isLastLine && spaceTokens > 0 && totalWidth < maxLineWidth:
+                    extraSpacePerGap = (maxLineWidth - totalWidth) / spaceTokens;
+                    break;
+            }
+
+            float cursorX = startX;
+            foreach (var mt in tokens)
+            {
+                var tok = mt.Token;
+                var advance = mt.Width + (tok.IsSpace ? extraSpacePerGap : 0f);
+
+                if (tok.HighlightColor.HasValue)
+                {
+                    using var hlPaint = new SKPaint { Color = tok.HighlightColor.Value, Style = SKPaintStyle.Fill };
+                    var hlRect = new SKRect(cursorX, baselineY - tok.FontSizePt * 0.92f, cursorX + advance, baselineY + tok.FontSizePt * 0.24f);
+                    pdfCanvas.DrawRect(hlRect, hlPaint);
+                }
+
+                if (!tok.IsSpace)
+                {
+                    using var font = new SKFont(tok.Typeface, tok.FontSizePt);
+                    using var paint = new SKPaint { Color = tok.Color, IsAntialias = true };
+                    pdfCanvas.DrawText(tok.Text, cursorX, baselineY, SKTextAlign.Left, font, paint);
+                }
+
+                if (tok.Underline || tok.Strikethrough)
+                {
+                    using var decoPaint = new SKPaint
+                    {
+                        Color = tok.Color,
+                        StrokeWidth = Math.Max(0.75f, tok.FontSizePt * 0.065f),
+                        IsAntialias = true
+                    };
+                    if (tok.Underline)
+                    {
+                        var uy = baselineY + Math.Max(1.2f, tok.FontSizePt * 0.14f);
+                        pdfCanvas.DrawLine(cursorX, uy, cursorX + advance, uy, decoPaint);
+                    }
+                    if (tok.Strikethrough)
+                    {
+                        var sy = baselineY - tok.FontSizePt * 0.32f;
+                        pdfCanvas.DrawLine(cursorX, sy, cursorX + advance, sy, decoPaint);
+                    }
+                }
+
+                cursorX += advance;
+            }
+
+            cursorY += lineAdvance;
+        }
+    }
+
+    private static void TrimTrailingSpace(List<MeasuredToken> line, ref float totalWidth)
+    {
+        while (line.Count > 0 && line[^1].Token.IsSpace)
+        {
+            totalWidth -= line[^1].Width;
+            line.RemoveAt(line.Count - 1);
+        }
+    }
+
+    private readonly record struct StyledToken(
+        string Text,
+        bool IsSpace,
+        SKTypeface Typeface,
+        float FontSizePt,
+        SKColor Color,
+        SKColor? HighlightColor,
+        bool Underline,
+        bool Strikethrough);
+
+    private readonly record struct MeasuredToken(StyledToken Token, float Width);
+
     private static class Typefaces
     {
         public static readonly SKTypeface Bold = SKTypeface.FromFamilyName("Segoe UI", SKFontStyle.Bold);
         public static readonly SKTypeface Normal = SKTypeface.FromFamilyName("Segoe UI", SKFontStyle.Normal);
+        private static readonly SKTypeface SansItalic = SKTypeface.FromFamilyName("Segoe UI", SKFontStyle.Italic);
+        private static readonly SKTypeface SansBoldItalic = SKTypeface.FromFamilyName("Segoe UI", SKFontStyle.BoldItalic);
+
+        private static readonly SKTypeface SerifNormal = SKTypeface.FromFamilyName("Georgia", SKFontStyle.Normal);
+        private static readonly SKTypeface SerifBold = SKTypeface.FromFamilyName("Georgia", SKFontStyle.Bold);
+        private static readonly SKTypeface SerifItalic = SKTypeface.FromFamilyName("Georgia", SKFontStyle.Italic);
+        private static readonly SKTypeface SerifBoldItalic = SKTypeface.FromFamilyName("Georgia", SKFontStyle.BoldItalic);
+
+        private static readonly SKTypeface DisplayNormal = SKTypeface.FromFamilyName("Garamond", SKFontStyle.Normal);
+        private static readonly SKTypeface DisplayBold = SKTypeface.FromFamilyName("Garamond", SKFontStyle.Bold);
+        private static readonly SKTypeface DisplayItalic = SKTypeface.FromFamilyName("Garamond", SKFontStyle.Italic);
+        private static readonly SKTypeface DisplayBoldItalic = SKTypeface.FromFamilyName("Garamond", SKFontStyle.BoldItalic);
+
+        private static readonly SKTypeface MonoNormal = SKTypeface.FromFamilyName("Consolas", SKFontStyle.Normal);
+        private static readonly SKTypeface MonoBold = SKTypeface.FromFamilyName("Consolas", SKFontStyle.Bold);
+        private static readonly SKTypeface MonoItalic = SKTypeface.FromFamilyName("Consolas", SKFontStyle.Italic);
+        private static readonly SKTypeface MonoBoldItalic = SKTypeface.FromFamilyName("Consolas", SKFontStyle.BoldItalic);
+
+        public static SKTypeface Resolve(string? family, bool bold, bool italic) => (family, bold, italic) switch
+        {
+            (MoodBoardTypography.Serif, true, true) => SerifBoldItalic,
+            (MoodBoardTypography.Serif, true, false) => SerifBold,
+            (MoodBoardTypography.Serif, false, true) => SerifItalic,
+            (MoodBoardTypography.Serif, false, false) => SerifNormal,
+
+            (MoodBoardTypography.Display, true, true) => DisplayBoldItalic,
+            (MoodBoardTypography.Display, true, false) => DisplayBold,
+            (MoodBoardTypography.Display, false, true) => DisplayItalic,
+            (MoodBoardTypography.Display, false, false) => DisplayNormal,
+
+            (MoodBoardTypography.Mono, true, true) => MonoBoldItalic,
+            (MoodBoardTypography.Mono, true, false) => MonoBold,
+            (MoodBoardTypography.Mono, false, true) => MonoItalic,
+            (MoodBoardTypography.Mono, false, false) => MonoNormal,
+
+            (_, true, true) => SansBoldItalic,
+            (_, true, false) => Bold,
+            (_, false, true) => SansItalic,
+            _ => Normal
+        };
     }
 
     private static void DrawLeft(SKCanvas canvas, string text, float x, float y, SKFont font, SKPaint paint)

@@ -28,12 +28,12 @@
     <div class="lv-banner-success">@_uploadNotice</div>
 }
 
-<div class="lv-grid-4">
+<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:var(--md-sys-space-4)">
     @foreach (var img in _images)
     {
         <LvCard Title="@img.Title">
             <img src="/api/images/@img.Id/content?thumb=true" alt="@img.Title"
-                 style="width:100%;height:170px;object-fit:cover;border-radius:8px;margin-bottom:10px;background:var(--md-sys-color-surface-container)" />
+                 style="width:100%;height:190px;object-fit:cover;border-radius:8px;margin-bottom:10px;background:var(--md-sys-color-surface-container)" />
             <div class="lv-row" style="margin-bottom:8px">
                 @if (img.IsGlobalLibrary) { <LvBadge Tone="primary">Global</LvBadge> }
                 @foreach (var a in img.Associations)
@@ -49,7 +49,7 @@
                     <LvButton Variant="outlined" Small="true" OnClick="() => DeleteImageAsync(img)">Delete</LvButton>
                 }
             </div>
-            <details><summary>Image details</summary><small>@img.Width × @img.Height · @img.ContentType</small></details>
+            <details><summary>Image details</summary><small>@img.Width × @img.Height · thumb @img.ThumbWidth × @img.ThumbHeight · @img.ContentType</small></details>
         </LvCard>
     }
 </div>
@@ -63,7 +63,7 @@
     <ChildContent>
         <div style="display:flex;flex-direction:column;gap:12px">
             <div class="lv-banner-warning" style="font-size:0.84rem">
-                Images larger than 1080p are automatically resized preserving aspect ratio (max 1920×1080 landscape, 1080×1920 portrait, 1080×1080 square). Larger originals are not retained.
+                Full-size images are kept (with orientation normalized and unnecessary metadata stripped) alongside a cleanly downsized thumbnail for fast previews.
             </div>
             <LvTextField Label="Title" Required="true" Value="@_upTitle" ValueChanged="v => _upTitle = v ?? string.Empty" />
             <LvTextField Label="Description" Value="@_upDesc" ValueChanged="v => _upDesc = v" />
@@ -175,8 +175,7 @@
             };
             var resp = await Api.UploadFileAsync<ImageAssetDto>("/api/images/upload", fields, _selectedFileName, _selectedContentType, _selectedFileBytes);
             if (!resp.IsSuccess) { _error = resp.Error; return; }
-            _uploadNotice = $"Saved '{resp.Data!.Title}' at {resp.Data.Width}×{resp.Data.Height}px" +
-                            (resp.Data.WasDownscaledFromLargerOriginal ? " (resized to 1080p limit)." : ".");
+            _uploadNotice = $"Saved '{resp.Data!.Title}' at {resp.Data.Width}×{resp.Data.Height}px (thumbnail {resp.Data.ThumbWidth}×{resp.Data.ThumbHeight}px).";
             _showUploadModal = false;
             _selectedFileBytes = null;
             await LoadAsync();

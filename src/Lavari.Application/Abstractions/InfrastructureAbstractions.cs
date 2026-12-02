@@ -30,6 +30,33 @@ public interface ISupplierPageFetcher
     Task<string> FetchTextAsync(Uri sourceUri, CancellationToken ct = default);
 }
 
+public sealed record FetchedSupplierImage(byte[] Bytes, string? ContentType);
+
+public interface ISupplierImageFetcher
+{
+    Task<FetchedSupplierImage> FetchImageAsync(Uri imageUri, CancellationToken ct = default);
+}
+
+public sealed record LineItemImageImportRunResult(
+    string State,
+    int ImportedCount,
+    int FailedCount,
+    bool PrimaryImageLinked);
+
+public interface ILineItemImageImportProcessor
+{
+    Task<LineItemImageImportRunResult> ProcessWorkItemAsync(Guid workId, CancellationToken ct = default);
+    Task<int> ProcessDueWorkItemsAsync(int maxBatchSize = 10, CancellationToken ct = default);
+}
+
+public sealed record SupplierProductImageImportRunResult(string State, int ImportedCount, int FailedCount);
+
+public interface ISupplierProductImageImportProcessor
+{
+    Task<SupplierProductImageImportRunResult> ProcessWorkItemAsync(Guid workId, CancellationToken ct = default);
+    Task<int> ProcessDueWorkItemsAsync(int maxBatchSize = 10, CancellationToken ct = default);
+}
+
 public interface IRealtimeNotifier
 {
     Task NotifyRecordChangedAsync(string moduleKey, string recordType, Guid recordId, string eventType, CancellationToken ct = default);

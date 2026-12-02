@@ -1,0 +1,433 @@
+@page "/suppliers"
+@inject LavariBrowserApiClient Api
+@inject AppSessionState AppState
+@inject IFormattingService Formatting
+@inject Microsoft.JSInterop.IJSRuntime JS
+@using Microsoft.JSInterop
+
+<PageTitle>Suppliers</PageTitle>
+<NavigationLock ConfirmExternalNavigation="@(_busy || IsDirty)" OnBeforeInternalNavigation="BeforeNavigationAsync" />
+
+<div class="lv-row" style="justify-content:space-between">
+    <h1 class="lv-page-title">Global Suppliers</h1>
+    @if (AppState.Can(ModuleKeys.Suppliers, AccessLevel.Alter))
+    {
+        <LvButton OnClick="OpenNew" Disabled="@(_loading || _busy)">+ Add Supplier</LvButton>
+    }
+</div>
+<LvErrorBanner Error="_error" />
+
+@if (!AppState.Can(ModuleKeys.Suppliers, AccessLevel.Read))
+{
+    <p>You do not have permission to view suppliers.</p>
+}
+else
+{
+    <div class="lv-grid-2">
+        <LvCard Title="Suppliers" Subtitle="Global supplier details">
+            <div class="lv-row">
+                <input class="lv-input" aria-label="Search suppliers" placeholder="Search suppliers..." @bind="_search" disabled="@_loading" />
+                <LvButton Variant="tonal" Loading="_loading" OnClick="SearchAsync">Search</LvButton>
+            </div>
+            @if (AppState.Can(ModuleKeys.Suppliers, AccessLevel.Delete))
+            {
+                <label><input type="checkbox" checked="@_includeDeleted" @onchange="ToggleDeletedAsync" disabled="@_loading" /> Include deleted suppliers</label>
+            }
+            @if (!_loading && _suppliers.Count == 0) { <p>No suppliers found.</p> }
+            @foreach (var supplier in _suppliers)
+            {
+                <div class="lv-row" style="justify-content:space-between;margin-top:8px">
+                    <span><strong>@supplier.Name</strong> @if (supplier.IsDeleted) { <LvBadge Tone="warning">Deleted</LvBadge> }</span>
+                    <LvButton Variant="tonal" Small="true" OnClick="() => SelectAsync(supplier)">Open</LvButton>
+                </div>
+            }
+            <div class="lv-row" style="margin-top:12px">
+                <LvButton Variant="outlined" Small="true" Disabled="@(_loading || _page <= 1)" OnClick="PreviousAsync">Previous</LvButton>
+                <span>Page @_page of @Math.Max(1, _totalPages)</span>
+                <LvButton Variant="outlined" Small="true" Disabled="@(_loading || _page >= _totalPages)" OnClick="NextAsync">Next</LvButton>
+            </div>
+        </LvCard>
+
+        <LvCard Title="@(_selected?.Name ?? "Supplier details")">
+            @if (_selected is null)
+            {
+                <p>Select a supplier to see its details and linked products.</p>
+            }
+            else
+            {
+                <div class="lv-row">
+                    @if (!_selected.IsDeleted && AppState.Can(ModuleKeys.Suppliers, AccessLevel.Alter))
+                    {
+                        <LvButton Variant="outlined" Small="true" Disabled="@_busy" OnClick="() => OpenEdit(_selected)">Edit</LvButton>
+                    }
+                    @if (AppState.Can(ModuleKeys.Suppliers, AccessLevel.Delete))
+                    {
+                        <LvButton Variant="outlined" Small="true" Disabled="@_busy" OnClick="DeleteOrRestoreAsync">@(_selected.IsDeleted ? "Restore" : "Delete")</LvButton>
+                    }
+                    <LvButton Variant="outlined" Small="true" Disabled="@_busy" OnClick="ShowHistoryAsync">History</LvButton>
+                </div>
+                <h3>Address</h3><div style="white-space:pre-wrap">@_selected.Address</div>
+                <h3>Contacts and contact details</h3><div style="white-space:pre-wrap">@_selected.Contacts</div>
+                <h3>Links</h3>
+                @foreach (var link in Links(_selected.Links))
+                {
+                    <div><a href="@link" target="_blank" rel="noopener noreferrer">@link</a></div>
+                }
+                <h3>Notes</h3><div style="white-space:pre-wrap">@_selected.Notes</div>
+                @if (!_selected.IsDeleted && AppState.Can(ModuleKeys.ProductCatalog, AccessLevel.Read))
+                {
+                    <h3>Linked catalog products</h3>
+                    @if (_linkedProducts.Count == 0) { <p>No linked products on this page.</p> }
+                    @foreach (var product in _linkedProducts)
+                    {
+                        <div class="lv-row" style="justify-content:space-between">
+                            <span>@product.Name</span>
+                            @if (AppState.Can(ModuleKeys.ProductCatalog, AccessLevel.Alter))
+                            {
+                                <LvButton Variant="outlined" Small="true" Disabled="@_busy" OnClick="() => UnlinkAsync(product)">Unlink</LvButton>
+                            }
+                        </div>
+                    }
+                    <div class="lv-row">
+                        <LvButton Variant="outlined" Small="true" Disabled="@(_busy || _productPage <= 1)" OnClick="PreviousProductsAsync">Previous</LvButton>
+                        <span>Page @_productPage of @Math.Max(1, _productTotalPages)</span>
+                        <LvButton Variant="outlined" Small="true" Disabled="@(_busy || _productPage >= _productTotalPages)" OnClick="NextProductsAsync">Next</LvButton>
+                        @if (AppState.Can(ModuleKeys.ProductCatalog, AccessLevel.Alter))
+                        {
+                            <LvButton Variant="tonal" Small="true" Disabled="@_busy" OnClick="OpenLinkAsync">Link product</LvButton>
+                            <LvButton Variant="tonal" Small="true" Disabled="@_busy" OnClick="OpenMatchesAsync">Find URL matches</LvButton>
+                        }
+                    </div>
+                }
+            }
+        </LvCard>
+    </div>
+}
+
+<LvDialog Open="_showEdit" Title="@(_editingId.HasValue ? "Edit Supplier" : "Add Supplier")" Dismissible="@(!_busy)" OnClose="CloseEditAsync">
+    <ChildContent>
+        <LvErrorBanner Error="_error" />
+        <div class="lv-stack">
+            <LvTextField Label="Supplier name" Required="true" MaxLength="200" Disabled="@_busy" Value="@_draft.Name" ValueChanged="v => _draft.Name = v ?? string.Empty" />
+            <LvTextField Label="Address" Multiline="true" MaxLength="2000" Disabled="@_busy" Value="@_draft.Address" ValueChanged="v => _draft.Address = v" />
+            <LvTextField Label="Contacts and contact details" Multiline="true" MaxLength="4000" Disabled="@_busy" Value="@_draft.Contacts" ValueChanged="v => _draft.Contacts = v" Placeholder="Names, roles, email addresses and phone numbers" />
+            <LvTextField Label="Links (one HTTP or HTTPS URL per line)" Multiline="true" MaxLength="10000" Disabled="@_busy" Value="@_draft.Links" ValueChanged="v => _draft.Links = v" ErrorText="@LinkError" />
+            <LvTextField Label="Notes" Multiline="true" MaxLength="4000" Disabled="@_busy" Value="@_draft.Notes" ValueChanged="v => _draft.Notes = v" />
+            <small>Do not enter passwords, access tokens or supplier session information.</small>
+        </div>
+    </ChildContent>
+    <Actions>
+        <LvButton Variant="outlined" Disabled="@_busy" OnClick="CloseEditAsync">Cancel</LvButton>
+        <LvButton Loading="_busy" Disabled="@(!CanSave)" OnClick="SaveAsync">Save Supplier</LvButton>
+    </Actions>
+</LvDialog>
+
+<LvDialog Open="_showLink" Title="Link a catalog product" Dismissible="@(!_busy)" OnClose="() => _showLink = false">
+    <ChildContent>
+        <LvErrorBanner Error="_error" />
+        <p>Linking changes the product's supplier association, not its stored supplier name or source URL.</p>
+        <div class="lv-row">
+            <input class="lv-input" aria-label="Search catalog products" placeholder="Search products..." @bind="_catalogSearch" disabled="@_busy" />
+            <LvButton Variant="tonal" Disabled="@_busy" OnClick="SearchCatalogAsync">Search</LvButton>
+        </div>
+        @foreach (var product in _catalogProducts)
+        {
+            <div class="lv-row" style="justify-content:space-between">
+                <span>@product.Name @(product.SupplierId.HasValue ? "(already linked)" : "")</span>
+                <LvButton Small="true" Disabled="@(_busy || product.SupplierId == _selected?.Id)" OnClick="() => LinkAsync(product)">Link</LvButton>
+            </div>
+        }
+        <div class="lv-row">
+            <LvButton Variant="outlined" Small="true" Disabled="@(_busy || _catalogPage <= 1)" OnClick="PreviousCatalogAsync">Previous</LvButton>
+            <span>Page @_catalogPage of @Math.Max(1, _catalogTotalPages)</span>
+            <LvButton Variant="outlined" Small="true" Disabled="@(_busy || _catalogPage >= _catalogTotalPages)" OnClick="NextCatalogAsync">Next</LvButton>
+        </div>
+    </ChildContent>
+    <Actions><LvButton Variant="outlined" Disabled="@_busy" OnClick="() => _showLink = false">Close</LvButton></Actions>
+</LvDialog>
+
+<LvDialog Open="_showMatches" Title="Products matching supplier links" Dismissible="@(!_busy)" OnClose="() => _showMatches = false">
+    <ChildContent>
+        <LvErrorBanner Error="_error" />
+        <p>Unlinked products whose source URL matches a supplier link's host and path are shown below. Review each match before linking; shared websites can belong to multiple suppliers.</p>
+        @if (!string.IsNullOrWhiteSpace(_matchNotice)) { <div class="lv-banner-warning">@_matchNotice</div> }
+        @if (!_busy && _matches.Count == 0) { <p>No matches found in this part of the catalog. Use Next to continue if available.</p> }
+        @foreach (var product in _matches)
+        {
+            <div class="lv-row" style="justify-content:space-between">
+                <span><strong>@product.Name</strong><br /><a href="@product.SupplierUrl" target="_blank" rel="noopener noreferrer">@product.SupplierUrl</a></span>
+                <LvButton Small="true" Disabled="@_busy" OnClick="() => LinkMatchAsync(product)">Link</LvButton>
+            </div>
+        }
+        <div class="lv-row">
+            <LvButton Variant="outlined" Small="true" Disabled="@(_busy || _matchIndex == 0)" OnClick="PreviousMatchesAsync">Previous</LvButton>
+            <span>Page @(_matchIndex + 1)</span>
+            <LvButton Variant="outlined" Small="true" Disabled="@(_busy || !_matchNextOffset.HasValue)" OnClick="NextMatchesAsync">Next</LvButton>
+        </div>
+    </ChildContent>
+    <Actions>
+        <LvButton Variant="outlined" Disabled="@_busy" OnClick="() => _showMatches = false">Close</LvButton>
+        <LvButton Loading="_busy" Disabled="@(_busy || _matches.Count == 0)" OnClick="LinkShownMatchesAsync">Link all shown</LvButton>
+    </Actions>
+</LvDialog>
+
+<LvDialog Open="_showHistory" Title="Supplier history" OnClose="() => _showHistory = false">
+    <ChildContent>
+        <LvErrorBanner Error="_error" />
+        @foreach (var entry in _history)
+        {
+            <div>
+                <strong>@entry.Operation</strong> by @entry.ActorDisplayName
+                <small>@Formatting.FormatDateTime(entry.OccurredAtUtc, "Etc/UTC").JobLocalFormatted UTC</small>
+                <details><summary>Changes</summary><pre class="lv-audit-data">@entry.BeforeJson</pre><pre class="lv-audit-data">@entry.AfterJson</pre></details>
+            </div>
+        }
+        <div class="lv-row">
+            <LvButton Variant="outlined" Small="true" Disabled="@(_busy || _historyPage <= 1)" OnClick="PreviousHistoryAsync">Previous</LvButton>
+            <span>Page @_historyPage of @Math.Max(1, _historyTotalPages)</span>
+            <LvButton Variant="outlined" Small="true" Disabled="@(_busy || _historyPage >= _historyTotalPages)" OnClick="NextHistoryAsync">Next</LvButton>
+        </div>
+    </ChildContent>
+    <Actions><LvButton Variant="outlined" OnClick="() => _showHistory = false">Close</LvButton></Actions>
+</LvDialog>
+
+@code {
+    private sealed class Draft
+    {
+        public string Name { get; set; } = string.Empty;
+        public string? Address { get; set; }
+        public string? Contacts { get; set; }
+        public string? Links { get; set; }
+        public string? Notes { get; set; }
+    }
+
+    private readonly LvDirtyTracker<Draft> _dirty = new();
+    private Draft _draft = new();
+    private Guid? _editingId;
+    private string? _token;
+    private bool _showEdit, _showLink, _showMatches, _showHistory, _loading, _busy, _includeDeleted;
+    private ApiErrorResponse? _error;
+    private string? _matchNotice;
+    private string _search = "", _catalogSearch = "";
+    private int _page = 1, _totalPages, _productPage = 1, _productTotalPages, _catalogPage = 1, _catalogTotalPages, _historyPage = 1, _historyTotalPages, _matchIndex;
+    private int? _matchNextOffset;
+    private List<int> _matchOffsets = [0];
+    private List<SupplierDto> _suppliers = [];
+    private SupplierDto? _selected;
+    private List<SupplierProductDto> _linkedProducts = [];
+    private List<ProductDto> _catalogProducts = [];
+    private List<SupplierProductMatchDto> _matches = [];
+    private List<AuditEntryDto> _history = [];
+    private bool IsDirty => _showEdit && _dirty.IsDirty(_draft);
+    private bool CanSave => !_busy && AppState.Can(ModuleKeys.Suppliers, AccessLevel.Alter) && IsDirty &&
+        !string.IsNullOrWhiteSpace(_draft.Name) && _draft.Name.Trim().Length <= 200 &&
+        !_draft.Name.Contains('\n') && !_draft.Name.Contains('\r') && LinkError is null;
+    private string? LinkError => ValidLinks(_draft.Links) ? null : "Enter up to 10 absolute HTTP(S) links without credentials, one per line.";
+
+    protected override Task OnInitializedAsync() => AppState.Can(ModuleKeys.Suppliers, AccessLevel.Read) ? LoadAsync() : Task.CompletedTask;
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _error = null;
+        try
+        {
+            var response = await Api.GetAsync<PagedResult<SupplierDto>>($"/api/suppliers?page={_page}&pageSize=25&includeDeleted={_includeDeleted}&search={Uri.EscapeDataString(_search)}");
+            if (!response.IsSuccess || response.Data is null) { _error = response.Error; return; }
+            _suppliers = response.Data.Items.ToList();
+            _totalPages = response.Data.TotalPages;
+        }
+        finally { _loading = false; }
+    }
+
+    private async Task SearchAsync() { _page = 1; await LoadAsync(); }
+    private async Task ToggleDeletedAsync(ChangeEventArgs args) { _includeDeleted = args.Value is true; _page = 1; _selected = null; await LoadAsync(); }
+    private async Task PreviousAsync() { _page--; await LoadAsync(); }
+    private async Task NextAsync() { _page++; await LoadAsync(); }
+    private async Task SelectAsync(SupplierDto supplier)
+    {
+        _selected = supplier;
+        _linkedProducts = [];
+        _productPage = 1;
+        if (!supplier.IsDeleted && AppState.Can(ModuleKeys.ProductCatalog, AccessLevel.Read)) await LoadProductsAsync();
+    }
+    private async Task LoadProductsAsync()
+    {
+        if (_selected is null) return;
+        var result = await Api.GetAsync<PagedResult<SupplierProductDto>>($"/api/suppliers/{_selected.Id}/products?page={_productPage}&pageSize=25");
+        if (!result.IsSuccess || result.Data is null) { _error = result.Error; return; }
+        _linkedProducts = result.Data.Items.ToList();
+        _productTotalPages = result.Data.TotalPages;
+    }
+    private async Task PreviousProductsAsync() { _productPage--; await LoadProductsAsync(); }
+    private async Task NextProductsAsync() { _productPage++; await LoadProductsAsync(); }
+    private void OpenNew() { _editingId = null; _token = null; _draft = new(); _dirty.SetBaseline(_draft); _showEdit = true; }
+    private void OpenEdit(SupplierDto supplier)
+    {
+        _editingId = supplier.Id; _token = supplier.ConcurrencyToken;
+        _draft = new Draft { Name = supplier.Name, Address = supplier.Address, Contacts = supplier.Contacts, Links = supplier.Links, Notes = supplier.Notes };
+        _dirty.SetBaseline(_draft); _showEdit = true;
+    }
+    private async Task CloseEditAsync()
+    {
+        if (_busy) return;
+        if (IsDirty && !await ConfirmAsync("Discard your supplier changes?")) return;
+        _showEdit = false;
+    }
+    private async Task BeforeNavigationAsync(LocationChangingContext context)
+    {
+        if (_busy) { context.PreventNavigation(); return; }
+        if (IsDirty && !await ConfirmAsync("Discard your supplier changes?")) context.PreventNavigation();
+    }
+    private async Task<bool> ConfirmAsync(string message)
+    {
+        try { return await JS.InvokeAsync<bool>("confirm", message); }
+        catch (JSDisconnectedException) { return false; }
+    }
+    private async Task SaveAsync()
+    {
+        if (!CanSave) return;
+        _busy = true; _error = null;
+        try
+        {
+            var request = new UpsertSupplierRequest { Name = _draft.Name, Address = _draft.Address, Contacts = _draft.Contacts, Links = _draft.Links, Notes = _draft.Notes, ConcurrencyToken = _token };
+            var result = _editingId.HasValue
+                ? await Api.PutAsync<SupplierDto>($"/api/suppliers/{_editingId}", request)
+                : await Api.PostAsync<SupplierDto>("/api/suppliers", request);
+            if (!result.IsSuccess || result.Data is null) { _error = result.Error; return; }
+            _showEdit = false;
+            await LoadAsync();
+            await SelectAsync(result.Data);
+        }
+        finally { _busy = false; }
+    }
+    private async Task DeleteOrRestoreAsync()
+    {
+        if (_selected is null || _busy) return;
+        var supplier = _selected;
+        if (!await ConfirmAsync(supplier.IsDeleted ? "Restore this supplier?" : "Delete this supplier? Product links will be retained.")) return;
+        _busy = true; _error = null;
+        try
+        {
+            var url = $"/api/suppliers/{supplier.Id}";
+            var result = supplier.IsDeleted
+                ? await Api.PostAsync<object?>($"{url}/restore?token={Uri.EscapeDataString(supplier.ConcurrencyToken)}")
+                : await Api.DeleteAsync($"{url}?token={Uri.EscapeDataString(supplier.ConcurrencyToken)}");
+            if (!result.IsSuccess) { _error = result.Error; return; }
+            _selected = null; await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+    private async Task OpenLinkAsync() { _catalogSearch = ""; _catalogPage = 1; _showLink = true; await LoadCatalogAsync(); }
+    private async Task SearchCatalogAsync() { _catalogPage = 1; await LoadCatalogAsync(); }
+    private async Task PreviousCatalogAsync() { _catalogPage--; await LoadCatalogAsync(); }
+    private async Task NextCatalogAsync() { _catalogPage++; await LoadCatalogAsync(); }
+    private async Task LoadCatalogAsync()
+    {
+        var result = await Api.GetAsync<PagedResult<ProductDto>>($"/api/products?page={_catalogPage}&pageSize=25&search={Uri.EscapeDataString(_catalogSearch)}");
+        if (!result.IsSuccess || result.Data is null) { _error = result.Error; return; }
+        _catalogProducts = result.Data.Items.ToList(); _catalogTotalPages = result.Data.TotalPages;
+    }
+    private async Task LinkAsync(ProductDto product)
+    {
+        if (_selected is null || _busy) return;
+        if (product.SupplierId.HasValue && !await ConfirmAsync("This product is linked to another supplier. Replace that association?")) return;
+        await SetLinkAsync(product.Id, product.ConcurrencyToken, _selected.Id);
+    }
+    private async Task OpenMatchesAsync()
+    {
+        ResetMatchPaging(); _matches = []; _error = null; _matchNotice = null; _showMatches = true;
+        await LoadMatchesBusyAsync();
+    }
+    private async Task PreviousMatchesAsync() { _matchIndex--; await LoadMatchesBusyAsync(); }
+    private async Task NextMatchesAsync()
+    {
+        if (!_matchNextOffset.HasValue) return;
+        _matchOffsets.RemoveRange(_matchIndex + 1, _matchOffsets.Count - _matchIndex - 1);
+        _matchOffsets.Add(_matchNextOffset.Value); _matchIndex++;
+        await LoadMatchesBusyAsync();
+    }
+    private void ResetMatchPaging() { _matchOffsets = [0]; _matchIndex = 0; _matchNextOffset = null; }
+    private async Task LoadMatchesBusyAsync()
+    {
+        _busy = true; _error = null; _matchNotice = null;
+        try { await LoadMatchesAsync(); }
+        finally { _busy = false; }
+    }
+    private async Task LoadMatchesAsync()
+    {
+        if (_selected is null) return;
+        var result = await Api.GetAsync<SupplierProductMatchesDto>($"/api/suppliers/{_selected.Id}/product-matches?offset={_matchOffsets[_matchIndex]}&pageSize=25");
+        if (!result.IsSuccess || result.Data is null) { _error = result.Error; return; }
+        _matches = result.Data.Items.ToList(); _matchNextOffset = result.Data.NextOffset;
+    }
+    private Task LinkMatchAsync(SupplierProductMatchDto product)
+        => _selected is null ? Task.CompletedTask : SetLinkAsync(product.Id, product.ConcurrencyToken, _selected.Id);
+    private async Task LinkShownMatchesAsync()
+    {
+        if (_selected is null || _busy || _matches.Count == 0) return;
+        if (!await ConfirmAsync($"Link all {_matches.Count} displayed products to this supplier? Check shared websites before continuing.")) return;
+        var supplierId = _selected.Id;
+        var matches = _matches.ToArray();
+        _busy = true; _error = null; _matchNotice = null;
+        var linked = 0;
+        try
+        {
+            foreach (var product in matches)
+            {
+                var result = await Api.PutAsync<object?>($"/api/products/{product.Id}/supplier",
+                    new SetProductSupplierRequest { SupplierId = supplierId, ConcurrencyToken = product.ConcurrencyToken });
+                if (!result.IsSuccess)
+                {
+                    _error = result.Error;
+                    _matchNotice = $"{linked} product(s) linked before the operation stopped. Review the remaining matches before retrying.";
+                    break;
+                }
+                linked++;
+            }
+            if (linked == matches.Length) _matchNotice = $"Linked {linked} product(s).";
+            await LoadProductsAsync();
+            ResetMatchPaging();
+            await LoadMatchesAsync();
+        }
+        finally { _busy = false; }
+    }
+    private async Task UnlinkAsync(SupplierProductDto product)
+    {
+        if (_busy || !await ConfirmAsync("Unlink this product from the supplier?")) return;
+        await SetLinkAsync(product.Id, product.ConcurrencyToken, null);
+    }
+    private async Task SetLinkAsync(Guid productId, string token, Guid? supplierId)
+    {
+        _busy = true; _error = null;
+        try
+        {
+            var result = await Api.PutAsync<object?>($"/api/products/{productId}/supplier", new SetProductSupplierRequest { SupplierId = supplierId, ConcurrencyToken = token });
+            if (!result.IsSuccess) { _error = result.Error; return; }
+            _showLink = false; await LoadProductsAsync();
+            if (_showMatches)
+            {
+                ResetMatchPaging();
+                await LoadMatchesAsync();
+            }
+        }
+        finally { _busy = false; }
+    }
+    private async Task ShowHistoryAsync() { _historyPage = 1; _showHistory = true; await LoadHistoryAsync(); }
+    private async Task PreviousHistoryAsync() { _historyPage--; await LoadHistoryAsync(); }
+    private async Task NextHistoryAsync() { _historyPage++; await LoadHistoryAsync(); }
+    private async Task LoadHistoryAsync()
+    {
+        if (_selected is null) return;
+        var result = await Api.GetAsync<PagedResult<AuditEntryDto>>($"/api/suppliers/{_selected.Id}/history?page={_historyPage}&pageSize=25");
+        if (!result.IsSuccess || result.Data is null) { _error = result.Error; return; }
+        _history = result.Data.Items.ToList(); _historyTotalPages = result.Data.TotalPages;
+    }
+    private static string[] Links(string? value) => (value ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    private static bool ValidLinks(string? value)
+    {
+        var links = Links(value);
+        return links.Length <= 10 && links.All(link => link.Length <= 2000 &&
+            Uri.TryCreate(link, UriKind.Absolute, out var uri) && (uri.Scheme == "http" || uri.Scheme == "https") && string.IsNullOrEmpty(uri.UserInfo));
+    }
+}

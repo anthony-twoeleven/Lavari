@@ -2,9 +2,20 @@ using Lavari.Contracts.Common;
 
 namespace Lavari.Infrastructure.Persistence.Entities;
 
+public sealed class SupplierEntity : AuditableSoftDeletableEntity
+{
+    public string Name { get; set; } = string.Empty;
+    public string? Address { get; set; }
+    public string? Contacts { get; set; }
+    public string? Links { get; set; }
+    public string? Notes { get; set; }
+}
+
 public sealed class ProductEntity : AuditableSoftDeletableEntity
 {
     public string Name { get; set; } = string.Empty;
+    public Guid? SupplierId { get; set; }
+    public SupplierEntity? Supplier { get; set; }
     public string? SupplierName { get; set; }
     public string? SupplierUrl { get; set; }
     public string? Description { get; set; }
@@ -44,6 +55,7 @@ public sealed class JobLineItemEntity : AuditableSoftDeletableEntity
     public string? Description { get; set; }
     public string? RoomOrArea { get; set; }
     public string? SourceUrl { get; set; }
+    public string? Sku { get; set; }
     public string SelectedAttributesJson { get; set; } = "[]";
     public string? RequirementsNote { get; set; }
     public long QuantityMilli { get; set; } = 1000;
@@ -55,6 +67,17 @@ public sealed class JobLineItemEntity : AuditableSoftDeletableEntity
     public Guid? ImageAssetId { get; set; }
     public string? Notes { get; set; }
     public int SortOrder { get; set; }
+}
+
+public sealed class LineItemProcurementEntity : AuditableSoftDeletableEntity
+{
+    public Guid JobLineItemId { get; set; }
+    public JobLineItemEntity JobLineItem { get; set; } = null!;
+    public bool IsProcured { get; set; }
+    public string? ProcurementNotes { get; set; }
+    public bool IsUnavailable { get; set; }
+    public string? UnavailableReason { get; set; }
+    public DateOnly? EstimatedArrivalDate { get; set; }
 }
 
 public sealed class ImageAssetEntity : AuditableSoftDeletableEntity
@@ -86,6 +109,7 @@ public sealed class ImageAssociationEntity : AuditableSoftDeletableEntity
     public Guid? ProductId { get; set; }
     public Guid? MoodBoardId { get; set; }
     public Guid? ReceiptId { get; set; }
+    public Guid? JobLineItemId { get; set; }
     public ImageAssociationType AssociationType { get; set; } = ImageAssociationType.Library;
 }
 
@@ -128,4 +152,19 @@ public sealed class MoodBoardElementEntity : AuditableSoftDeletableEntity
     public int ZIndex { get; set; }
     public string? Caption { get; set; }
     public Guid? SourceJobLineItemId { get; set; }
+    public double RotationDeg { get; set; }
+    public double CropX { get; set; }
+    public double CropY { get; set; }
+    public double CropWidth { get; set; } = 1.0;
+    public double CropHeight { get; set; } = 1.0;
+    public string FontFamily { get; set; } = "Sans";
+    public bool IsBold { get; set; }
+    public bool IsItalic { get; set; }
+    public bool IsUnderline { get; set; }
+    public bool IsStrikethrough { get; set; }
+    public string? HighlightColorHex { get; set; }
+    public string? BackgroundColorHex { get; set; }
+    public string TextAlign { get; set; } = "left";
+    public double LineHeight { get; set; } = 1.35;
+    public string? RichTextJson { get; set; }
 }

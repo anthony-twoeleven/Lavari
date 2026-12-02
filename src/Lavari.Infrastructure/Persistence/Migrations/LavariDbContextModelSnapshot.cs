@@ -1311,6 +1311,9 @@ namespace Lavari.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("JobId")
                         .HasColumnType("TEXT");
 
+                    b.Property<Guid?>("JobLineItemId")
+                        .HasColumnType("TEXT");
+
                     b.Property<Guid?>("MoodBoardId")
                         .HasColumnType("TEXT");
 
@@ -1329,6 +1332,8 @@ namespace Lavari.Infrastructure.Persistence.Migrations
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("JobLineItemId");
 
                     b.HasIndex("ImageAssetId", "JobId", "ClientId");
 
@@ -1404,6 +1409,55 @@ namespace Lavari.Infrastructure.Persistence.Migrations
                     b.HasIndex("RecipientUserId", "IsRead", "CreatedAtUtc");
 
                     b.ToTable("InAppNotifications");
+                });
+
+            modelBuilder.Entity("Lavari.Infrastructure.Persistence.Entities.InvoicePaidEntity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ConcurrencyToken")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CreatedAtUtc")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DeletedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DeletedBy")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("FinancialDocumentId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("PaidAtUtc")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UpdatedAtUtc")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UpdatedBy")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("FinancialDocumentId")
+                        .IsUnique();
+
+                    b.ToTable("InvoicePayments");
                 });
 
             modelBuilder.Entity("Lavari.Infrastructure.Persistence.Entities.JobDateEntity", b =>
@@ -1747,6 +1801,10 @@ namespace Lavari.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("Sku")
+                        .HasMaxLength(100)
+                        .HasColumnType("TEXT");
+
                     b.Property<int>("SortOrder")
                         .HasColumnType("INTEGER");
 
@@ -1779,6 +1837,369 @@ namespace Lavari.Infrastructure.Persistence.Migrations
                     b.HasIndex("JobId");
 
                     b.ToTable("JobLineItems");
+                });
+
+            modelBuilder.Entity("Lavari.Infrastructure.Persistence.Entities.LineItemFinancialLinkEntity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ConcurrencyToken")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CreatedAtUtc")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DeletedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DeletedBy")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("FinancialDocumentId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("JobLineItemId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SourceEntityVersion")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UpdatedAtUtc")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UpdatedBy")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("JobLineItemId");
+
+                    b.HasIndex("FinancialDocumentId", "JobLineItemId")
+                        .IsUnique();
+
+                    b.ToTable("LineItemFinancialLinks");
+                });
+
+            modelBuilder.Entity("Lavari.Infrastructure.Persistence.Entities.LineItemImageImportWorkEntity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("AttemptCount")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("ClientId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ConcurrencyToken")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CorrelationId")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CreatedAtUtc")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DeletedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DeletedBy")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ImportedResultsJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("InitiatingUserId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("JobId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("JobLineItemId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("LastErrorSummary")
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("LeaseExpiresAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("LineItemTitle")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("MaxAttempts")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("NextAttemptAtUtc")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("PrimaryImageLinked")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid?>("ProductId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SourceImageUrlsJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UpdatedAtUtc")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UpdatedBy")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("WorkerClaimId")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("JobLineItemId");
+
+                    b.HasIndex("State", "NextAttemptAtUtc");
+
+                    b.ToTable("LineItemImageImportWork");
+                });
+
+            modelBuilder.Entity("Lavari.Infrastructure.Persistence.Entities.SupplierProductImageImportWorkEntity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("AttemptCount")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ConcurrencyToken")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CorrelationId")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CreatedAtUtc")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DeletedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DeletedBy")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ImportedResultsJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("InitiatingUserId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("LastErrorSummary")
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("LeaseExpiresAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("MaxAttempts")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("NextAttemptAtUtc")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("ProductId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ProductTitle")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SourceImageUrlsJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UpdatedAtUtc")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UpdatedBy")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("WorkerClaimId")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ProductId");
+
+                    b.HasIndex("State", "NextAttemptAtUtc");
+
+                    b.ToTable("SupplierProductImageImportWork");
+                });
+
+            modelBuilder.Entity("Lavari.Infrastructure.Persistence.Entities.LineItemProcurementEntity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ConcurrencyToken")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CreatedAtUtc")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DeletedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DeletedBy")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateOnly?>("EstimatedArrivalDate")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("IsProcured")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("IsUnavailable")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("JobLineItemId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ProcurementNotes")
+                        .HasMaxLength(2000)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UnavailableReason")
+                        .HasMaxLength(2000)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UpdatedAtUtc")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UpdatedBy")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("JobLineItemId")
+                        .IsUnique();
+
+                    b.ToTable("LineItemProcurements");
+                });
+
+            modelBuilder.Entity("Lavari.Infrastructure.Persistence.Entities.LineItemQuoteSettingsEntity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ConcurrencyToken")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CreatedAtUtc")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DeletedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DeletedBy")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("DoNotQuote")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("JobLineItemId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UpdatedAtUtc")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UpdatedBy")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("JobLineItemId")
+                        .IsUnique();
+
+                    b.ToTable("LineItemQuoteSettings");
                 });
 
             modelBuilder.Entity("Lavari.Infrastructure.Persistence.Entities.LlmExtractionDraftEntity", b =>
@@ -1933,6 +2354,10 @@ namespace Lavari.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("BackgroundColorHex")
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT");
+
                     b.Property<Guid>("CanvasId")
                         .HasColumnType("TEXT");
 
@@ -1953,6 +2378,22 @@ namespace Lavari.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<double>("CropHeight")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("REAL")
+                        .HasDefaultValue(1.0);
+
+                    b.Property<double>("CropWidth")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("REAL")
+                        .HasDefaultValue(1.0);
+
+                    b.Property<double>("CropX")
+                        .HasColumnType("REAL");
+
+                    b.Property<double>("CropY")
+                        .HasColumnType("REAL");
+
                     b.Property<string>("DeletedAtUtc")
                         .HasColumnType("TEXT");
 
@@ -1963,17 +2404,58 @@ namespace Lavari.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("FontFamily")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("Sans");
+
                     b.Property<int>("FontSizePx")
                         .HasColumnType("INTEGER");
 
                     b.Property<double>("Height")
                         .HasColumnType("REAL");
 
+                    b.Property<string>("HighlightColorHex")
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT");
+
                     b.Property<Guid?>("ImageAssetId")
                         .HasColumnType("TEXT");
 
+                    b.Property<bool>("IsBold")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("IsItalic")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("IsStrikethrough")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("IsUnderline")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<double>("LineHeight")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("REAL")
+                        .HasDefaultValue(1.3500000000000001);
+
+                    b.Property<string>("RichTextJson")
+                        .HasColumnType("TEXT");
+
+                    b.Property<double>("RotationDeg")
+                        .HasColumnType("REAL");
+
                     b.Property<Guid?>("SourceJobLineItemId")
                         .HasColumnType("TEXT");
+
+                    b.Property<string>("TextAlign")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("left");
 
                     b.Property<string>("TextColorHex")
                         .IsRequired()
@@ -2321,6 +2803,9 @@ namespace Lavari.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<Guid?>("SupplierId")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("SupplierName")
                         .HasColumnType("TEXT");
 
@@ -2342,6 +2827,8 @@ namespace Lavari.Infrastructure.Persistence.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("PrimaryImageAssetId");
+
+                    b.HasIndex("SupplierId");
 
                     b.ToTable("Products");
                 });
@@ -2599,6 +3086,64 @@ namespace Lavari.Infrastructure.Persistence.Migrations
                         .IsUnique();
 
                     b.ToTable("RolePermissions");
+                });
+
+            modelBuilder.Entity("Lavari.Infrastructure.Persistence.Entities.SupplierEntity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Address")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ConcurrencyToken")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Contacts")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CreatedAtUtc")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DeletedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DeletedBy")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Links")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Notes")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UpdatedAtUtc")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UpdatedBy")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Name");
+
+                    b.ToTable("Suppliers");
                 });
 
             modelBuilder.Entity("Lavari.Infrastructure.Persistence.Entities.SupplierExtractionWorkEntity", b =>
@@ -3089,6 +3634,17 @@ namespace Lavari.Infrastructure.Persistence.Migrations
                     b.Navigation("ImageAsset");
                 });
 
+            modelBuilder.Entity("Lavari.Infrastructure.Persistence.Entities.InvoicePaidEntity", b =>
+                {
+                    b.HasOne("Lavari.Infrastructure.Persistence.Entities.FinancialDocumentEntity", "FinancialDocument")
+                        .WithOne("Paid")
+                        .HasForeignKey("Lavari.Infrastructure.Persistence.Entities.InvoicePaidEntity", "FinancialDocumentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("FinancialDocument");
+                });
+
             modelBuilder.Entity("Lavari.Infrastructure.Persistence.Entities.JobDateEntity", b =>
                 {
                     b.HasOne("Lavari.Infrastructure.Persistence.Entities.JobEntity", "Job")
@@ -3139,6 +3695,47 @@ namespace Lavari.Infrastructure.Persistence.Migrations
                         .IsRequired();
 
                     b.Navigation("Job");
+                });
+
+            modelBuilder.Entity("Lavari.Infrastructure.Persistence.Entities.LineItemFinancialLinkEntity", b =>
+                {
+                    b.HasOne("Lavari.Infrastructure.Persistence.Entities.FinancialDocumentEntity", "FinancialDocument")
+                        .WithMany()
+                        .HasForeignKey("FinancialDocumentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Lavari.Infrastructure.Persistence.Entities.JobLineItemEntity", "JobLineItem")
+                        .WithMany()
+                        .HasForeignKey("JobLineItemId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("FinancialDocument");
+
+                    b.Navigation("JobLineItem");
+                });
+
+            modelBuilder.Entity("Lavari.Infrastructure.Persistence.Entities.LineItemProcurementEntity", b =>
+                {
+                    b.HasOne("Lavari.Infrastructure.Persistence.Entities.JobLineItemEntity", "JobLineItem")
+                        .WithMany()
+                        .HasForeignKey("JobLineItemId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("JobLineItem");
+                });
+
+            modelBuilder.Entity("Lavari.Infrastructure.Persistence.Entities.LineItemQuoteSettingsEntity", b =>
+                {
+                    b.HasOne("Lavari.Infrastructure.Persistence.Entities.JobLineItemEntity", "JobLineItem")
+                        .WithMany()
+                        .HasForeignKey("JobLineItemId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("JobLineItem");
                 });
 
             modelBuilder.Entity("Lavari.Infrastructure.Persistence.Entities.MoodBoardCanvasEntity", b =>
@@ -3194,6 +3791,16 @@ namespace Lavari.Infrastructure.Persistence.Migrations
                         .IsRequired();
 
                     b.Navigation("ProcurementItem");
+                });
+
+            modelBuilder.Entity("Lavari.Infrastructure.Persistence.Entities.ProductEntity", b =>
+                {
+                    b.HasOne("Lavari.Infrastructure.Persistence.Entities.SupplierEntity", "Supplier")
+                        .WithMany()
+                        .HasForeignKey("SupplierId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("Supplier");
                 });
 
             modelBuilder.Entity("Lavari.Infrastructure.Persistence.Entities.ProductVariantEntity", b =>
@@ -3299,6 +3906,8 @@ namespace Lavari.Infrastructure.Persistence.Migrations
                     b.Navigation("Adjustments");
 
                     b.Navigation("Lines");
+
+                    b.Navigation("Paid");
 
                     b.Navigation("Snapshots");
                 });

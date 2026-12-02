@@ -6,8 +6,8 @@ using SkiaSharp;
 namespace Lavari.Infrastructure.Media;
 
 /// <summary>
-/// Open-source MIT-licensed SkiaSharp image processor enforcing the 1080p aspect-preserving bound,
-/// EXIF orientation normalization, metadata stripping, and thumbnail generation.
+/// Open-source MIT-licensed SkiaSharp image processor that retains full-size oriented images
+/// with metadata stripped and generates crisp, cleanly downsized thumbnails.
 /// </summary>
 public sealed class SkiaImageProcessingService : IImageProcessingService
 {
@@ -56,9 +56,8 @@ public sealed class SkiaImageProcessingService : IImageProcessingService
         var orientedW = swapAxes ? info.Height : info.Width;
         var orientedH = swapAxes ? info.Width : info.Height;
 
-        var target = ImageResizePolicy.CalculateMax1080pSize(orientedW, orientedH);
-        var thumbTarget = ImageResizePolicy.CalculateThumbnailSize(target.Width, target.Height);
-        var wasDownscaled = target.Width < orientedW || target.Height < orientedH;
+        ImageResizePolicy.ValidateDimensions(orientedW, orientedH);
+        var thumbTarget = ImageResizePolicy.CalculateThumbnailSize(orientedW, orientedH);
 
         using var decoded = SKBitmap.Decode(codec);
         if (decoded is null)
@@ -72,31 +71,38 @@ public sealed class SkiaImageProcessingService : IImageProcessingService
         using var orientation = origin is SKEncodedOrigin.TopLeft or SKEncodedOrigin.Default
             ? null
             : ApplyOrientation(decoded, origin);
-        var oriented = orientation ?? decoded;
-        using var scaled = wasDownscaled ? ResizeBitmap(oriented, target.Width, target.Height) : null;
-        var resized = scaled ?? oriented;
-        using var scaledThumbnail = thumbTarget == target ? null : ResizeBitmap(resized, thumbTarget.Width, thumbTarget.Height);
-        var thumbnail = scaledThumbnail ?? resized;
+        var fullSize = orientation ?? decoded;
+        var thumbNeedsResize = thumbTarget.Width != fullSize.Width || thumbTarget.Height != fullSize.Height;
+        using var scaledThumbnail = thumbNeedsResize
+            ? ResizeBitmapCleanly(fullSize, thumbTarget.Width, thumbTarget.Height)
+            : null;
+        var thumbnail = scaledThumbnail ?? fullSize;
 
         var (outFormat, contentType, extension, quality) = encodedFormat == SKEncodedImageFormat.Png
             ? (SKEncodedImageFormat.Png, "image/png", ".png", 100)
             : encodedFormat == SKEncodedImageFormat.Webp
-                ? (SKEncodedImageFormat.Webp, "image/webp", ".webp", 88)
-                : (SKEncodedImageFormat.Jpeg, "image/jpeg", ".jpg", 88);
+                ? (SKEncodedImageFormat.Webp, "image/webp", ".webp", 92)
+                : (SKEncodedImageFormat.Jpeg, "image/jpeg", ".jpg", 92);
 
-        var processedBytes = EncodeBitmap(resized, outFormat, quality);
-        var thumbBytes = EncodeBitmap(thumbnail, SKEncodedImageFormat.Jpeg, 82);
+        var (thumbFormat, thumbContentType, thumbExtension, thumbQuality) = encodedFormat == SKEncodedImageFormat.Jpeg
+            ? (SKEncodedImageFormat.Jpeg, "image/jpeg", ".jpg", 92)
+            : (SKEncodedImageFormat.Webp, "image/webp", ".webp", 92);
+
+        var processedBytes = EncodeBitmap(fullSize, outFormat, quality);
+        var thumbBytes = EncodeBitmap(thumbnail, thumbFormat, thumbQuality);
 
         return new ProcessedImageResult(
             processedBytes,
             contentType,
             extension,
-            resized.Width,
-            resized.Height,
+            fullSize.Width,
+            fullSize.Height,
             thumbBytes,
             thumbnail.Width,
             thumbnail.Height,
-            wasDownscaled);
+            WasDownscaled: false,
+            ThumbnailContentType: thumbContentType,
+            ThumbnailExtension: thumbExtension);
     }
 
     private static SKBitmap ApplyOrientation(SKBitmap source, SKEncodedOrigin origin)
@@ -106,7 +112,7 @@ public sealed class SkiaImageProcessingService : IImageProcessingService
         var w = swap ? source.Height : source.Width;
         var h = swap ? source.Width : source.Height;
 
-        var rotated = new SKBitmap(w, h, source.ColorType, source.AlphaType);
+        var rotated = new SKBitmap(new SKImageInfo(w, h, source.ColorType, source.AlphaType, source.ColorSpace ?? SKColorSpace.CreateSrgb()));
         using var canvas = new SKCanvas(rotated);
         switch (origin)
         {
@@ -140,22 +146,96 @@ public sealed class SkiaImageProcessingService : IImageProcessingService
                 break;
         }
         using var srcImg = SKImage.FromBitmap(source);
-        canvas.DrawImage(srcImg, 0, 0, new SKSamplingOptions(SKFilterMode.Linear));
+        canvas.DrawImage(srcImg, 0, 0, new SKSamplingOptions(SKFilterMode.Nearest));
         canvas.Flush();
         rotated.SetImmutable();
         return rotated;
     }
 
-    private static SKBitmap ResizeBitmap(SKBitmap source, int targetW, int targetH)
+    /// <summary>
+    /// Downscales progressively in linear-light RGBA16F (at most 2x per step using Mitchell resampling)
+    /// to avoid both mipmap blur and cubic aliasing, finishing in linear light with Catmull-Rom before
+    /// converting back to sRGB for crisp, gamma-correct thumbnails.
+    /// </summary>
+    private static SKBitmap ResizeBitmapCleanly(SKBitmap source, int targetW, int targetH)
     {
-        var resized = new SKBitmap(targetW, targetH, source.ColorType, source.AlphaType);
-        var sampling = new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear);
-        using var canvas = new SKCanvas(resized);
-        using var img = SKImage.FromBitmap(source);
-        canvas.DrawImage(img, new SKRect(0, 0, targetW, targetH), sampling);
-        canvas.Flush();
-        resized.SetImmutable();
-        return resized;
+        var srgb = SKColorSpace.CreateSrgb();
+        var linearSrgb = SKColorSpace.CreateSrgbLinear();
+        var mitchell = new SKSamplingOptions(SKCubicResampler.Mitchell);
+        var catmullRom = new SKSamplingOptions(SKCubicResampler.CatmullRom);
+
+        using var sourceImage = CreateTaggedImage(source, srgb);
+        SKImage current = sourceImage;
+        var ownsCurrent = false;
+
+        try
+        {
+            var curW = source.Width;
+            var curH = source.Height;
+
+            while (curW > targetW * 2 || curH > targetH * 2)
+            {
+                var nextW = curW > targetW * 2 ? Math.Max(targetW, (curW + 1) / 2) : curW;
+                var nextH = curH > targetH * 2 ? Math.Max(targetH, (curH + 1) / 2) : curH;
+
+                var stepInfo = new SKImageInfo(nextW, nextH, SKColorType.RgbaF16, SKAlphaType.Premul, linearSrgb);
+                using var stepSurface = SKSurface.Create(stepInfo)
+                    ?? throw new ValidationServiceException("Failed to allocate image resizing buffer.", ErrorCodes.InvalidImageUpload);
+                stepSurface.Canvas.Clear(SKColors.Transparent);
+                stepSurface.Canvas.DrawImage(current, new SKRect(0, 0, nextW, nextH), mitchell);
+                stepSurface.Canvas.Flush();
+
+                var nextImage = stepSurface.Snapshot();
+                if (ownsCurrent)
+                {
+                    current.Dispose();
+                }
+                current = nextImage;
+                ownsCurrent = true;
+                curW = nextW;
+                curH = nextH;
+            }
+
+            var finalLinearInfo = new SKImageInfo(targetW, targetH, SKColorType.RgbaF16, SKAlphaType.Premul, linearSrgb);
+            using var finalLinearSurface = SKSurface.Create(finalLinearInfo)
+                ?? throw new ValidationServiceException("Failed to allocate image resizing buffer.", ErrorCodes.InvalidImageUpload);
+            finalLinearSurface.Canvas.Clear(SKColors.Transparent);
+            finalLinearSurface.Canvas.DrawImage(current, new SKRect(0, 0, targetW, targetH), catmullRom);
+            finalLinearSurface.Canvas.Flush();
+            using var finalLinearImage = finalLinearSurface.Snapshot();
+
+            var finalAlpha = source.AlphaType == SKAlphaType.Opaque ? SKAlphaType.Opaque : SKAlphaType.Premul;
+            var finalInfo = new SKImageInfo(targetW, targetH, SKColorType.Rgba8888, finalAlpha, srgb);
+            var result = new SKBitmap(finalInfo);
+            using (var canvas = new SKCanvas(result))
+            {
+                canvas.Clear(SKColors.Transparent);
+                canvas.DrawImage(finalLinearImage, 0, 0, new SKSamplingOptions(SKFilterMode.Nearest));
+                canvas.Flush();
+            }
+
+            result.SetImmutable();
+            return result;
+        }
+        finally
+        {
+            if (ownsCurrent)
+            {
+                current.Dispose();
+            }
+        }
+    }
+
+    private static SKImage CreateTaggedImage(SKBitmap source, SKColorSpace fallbackColorSpace)
+    {
+        if (source.ColorSpace is not null)
+        {
+            return SKImage.FromBitmap(source);
+        }
+
+        var taggedInfo = new SKImageInfo(source.Width, source.Height, source.ColorType, source.AlphaType, fallbackColorSpace);
+        using var pixmap = new SKPixmap(taggedInfo, source.GetPixels(), source.RowBytes);
+        return SKImage.FromPixels(pixmap) ?? SKImage.FromBitmap(source);
     }
 
     private static byte[] EncodeBitmap(SKBitmap bitmap, SKEncodedImageFormat format, int quality)

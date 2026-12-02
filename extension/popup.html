@@ -37,21 +37,13 @@
       <p>Search results are limited to the first 50 matches; refine your search if needed.</p>
     </section>
     <section aria-labelledby="capture-title">
-      <h2 id="capture-title">3. Optional page capture</h2>
-      <p>Open the supplier product page and capture its visible rendered content. Hidden content, scripts, forms and field values are excluded. Review the captured HTML before sending; do not capture passwords, account details or unrelated private information.</p>
-      <button id="capture" type="button" class="secondary">Capture visible page HTML</button>
-      <label for="page-text">Captured page HTML or product text</label>
-      <textarea id="page-text" maxlength="16000" rows="5"></textarea>
-      <label for="prompt">Gemini extraction prompt</label>
-      <textarea id="prompt" maxlength="4000" rows="2" placeholder="Optional instructions for Gemini." disabled></textarea>
-      <label class="check"><input id="use-gemini" type="checkbox" disabled> Use Gemini to extract product details</label>
-      <label id="provider-consent-label" class="check" hidden>
-        <input id="provider-consent" type="checkbox">
-        I consent to send the captured page content and prompt to Google Gemini for processing.
-      </label>
+      <h2 id="capture-title">3. Supplier page</h2>
+      <p>When you open this companion on a supplier tab, its visible rendered product details are captured automatically. Hidden content, scripts, and arbitrary form values are excluded; visibly selected product options (such as size, material, or frame) are included. Choose an action below to process the capture. Do not include passwords, account details or unrelated private information.</p>
+      <label for="prompt">Additional Gemini instructions (optional)</label>
+      <textarea id="prompt" maxlength="4000" rows="2" placeholder="Optional extra instructions (price and selected options are extracted automatically)." disabled></textarea>
       <p id="provider-status">Gemini extraction is not enabled for this Lavari server. Local suggestions remain available.</p>
-      <label class="check"><input id="consent" type="checkbox"> I reviewed the URL and captured page content and agree to send them to Lavari.</label>
-      <button id="analyze" type="button" class="secondary">Process supplier page</button>
+      <button id="analyze-local" type="button" class="secondary" disabled>Create local suggestion</button>
+      <button id="analyze-gemini" type="button" class="secondary" disabled>Send captured details and prompt to Gemini</button>
       <button id="check-extraction" type="button" class="secondary" hidden>Check Gemini extraction</button>
     </section>
     <form id="line-form">
@@ -61,8 +53,18 @@
       <label for="source">Source URL</label><input id="source" type="url" maxlength="2000">
       <label for="description">Description</label><textarea id="description" rows="2"></textarea>
       <label for="room">Room or area</label><input id="room">
-      <div id="attributes" class="attribute-editor" aria-label="Selected product attributes"></div>
-      <button id="add-attribute" type="button" class="secondary">Add attribute</button>
+      <label for="sku">SKU</label><input id="sku" maxlength="100">
+      <div id="attribute-summary" aria-live="polite"></div>
+      <button id="manage-attributes" type="button" class="secondary">Manage fields</button>
+      <dialog id="attribute-dialog" aria-labelledby="attribute-dialog-title">
+        <h2 id="attribute-dialog-title">Manage line-item fields</h2>
+        <p>Review product attributes separately from selected options and custom fields.</p>
+        <div id="attributes" class="attribute-editor" aria-label="Selected product attributes"></div>
+        <button id="add-attribute" type="button" class="secondary">Add field</button>
+        <div class="dialog-actions">
+          <button id="close-attributes" type="button">Done</button>
+        </div>
+      </dialog>
       <label for="requirements">Requirements</label><textarea id="requirements" rows="2"></textarea>
       <div class="grid">
         <div><label for="quantity">Quantity</label><input id="quantity" inputmode="decimal" value="1" required></div>
@@ -72,6 +74,7 @@
         <div><label for="rrp">RRP per unit</label><input id="rrp" inputmode="decimal" value="0.00" required></div>
         <div><label for="sell">Sell price per unit</label><input id="sell" inputmode="decimal" value="0.00" required></div>
       </div>
+      <label for="image-urls">Supplier images to import (one URL per line)</label><textarea id="image-urls" rows="2" placeholder="Captured supplier image URLs will be processed into the Media Library and linked to this line item."></textarea>
       <label for="notes">Notes</label><textarea id="notes" rows="2"></textarea>
       <div id="uncertain" hidden>
         <p>A previous save may have completed. Check the job in Lavari before trying again to avoid a duplicate.</p>

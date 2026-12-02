@@ -11,9 +11,12 @@ using Lavari.Contracts.Locking;
 using Lavari.Domain.Errors;
 using Lavari.Domain.Money;
 using Lavari.Domain.Security;
+using Lavari.Infrastructure.Integrations;
 using Lavari.Infrastructure.Persistence;
 using Lavari.Infrastructure.Persistence.Entities;
+using Lavari.Infrastructure.Scheduling;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace Lavari.Infrastructure.Services;
 
@@ -28,6 +31,8 @@ public sealed class ProductAndLineItemService : IProductAndLineItemService
     private readonly IAppCacheService _cache;
     private readonly TimeProvider _timeProvider;
     private readonly IIdGenerator _ids;
+    private readonly IBackgroundJobScheduler? _scheduler;
+    private readonly ILogger<ProductAndLineItemService>? _logger;
 
     public ProductAndLineItemService(
         LavariDbContext db,
@@ -36,7 +41,9 @@ public sealed class ProductAndLineItemService : IProductAndLineItemService
         IEditLockService editLocks,
         IAppCacheService cache,
         TimeProvider timeProvider,
-        IIdGenerator ids)
+        IIdGenerator ids,
+        IBackgroundJobScheduler? scheduler = null,
+        ILogger<ProductAndLineItemService>? logger = null)
     {
         _db = db;
         _actor = actor;
@@ -45,6 +52,8 @@ public sealed class ProductAndLineItemService : IProductAndLineItemService
         _cache = cache;
         _timeProvider = timeProvider;
         _ids = ids;
+        _scheduler = scheduler;
+        _logger = logger;
     }
 
     public async Task<PagedResult<ProductDto>> ListProductsAsync(PagedRequest request, CancellationToken ct = default)
@@ -91,6 +100,12 @@ public sealed class ProductAndLineItemService : IProductAndLineItemService
 
         var currency = MoneyCents.NormalizeAndValidateCurrency(request.Currency);
         var name = request.Name.Trim();
+        var canMatchSupplier = _permissions.Has(ModuleKeys.Suppliers, AccessLevel.Read) &&
+                               !string.IsNullOrWhiteSpace(request.SupplierUrl);
+        await using var transaction = canMatchSupplier && _db.Database.CurrentTransaction is null
+            ? await _db.Database.BeginTransactionAsync(ct)
+            : null;
+        var supplierId = canMatchSupplier ? await FindMatchingSupplierAsync(request.SupplierUrl, ct) : null;
 
         // Warn on possible duplicates without silently merging
         var possibleDup = await _db.Products.AsNoTracking()
@@ -103,6 +118,7 @@ public sealed class ProductAndLineItemService : IProductAndLineItemService
         {
             Id = _ids.NewId(),
             Name = name,
+            SupplierId = supplierId,
             SupplierName = request.SupplierName?.Trim(),
             SupplierUrl = request.SupplierUrl?.Trim(),
             Description = request.Description?.Trim(),
@@ -118,6 +134,7 @@ public sealed class ProductAndLineItemService : IProductAndLineItemService
         };
         _db.Products.Add(entity);
         await _db.SaveChangesAsync(ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
         _cache.InvalidateScope(CacheScope.ForModule(ModuleKeys.ProductCatalog));
 
         var warning = possibleDup is not null ? $"A similar product '{possibleDup}' already exists in the catalog." : null;
@@ -137,6 +154,15 @@ public sealed class ProductAndLineItemService : IProductAndLineItemService
             throw new ConflictServiceException("Product was modified by another user.");
         }
 
+        var canMatchSupplier = _permissions.Has(ModuleKeys.Suppliers, AccessLevel.Read) &&
+                               !string.IsNullOrWhiteSpace(request.SupplierUrl) && !entity.SupplierId.HasValue &&
+                               !string.Equals(entity.SupplierUrl, request.SupplierUrl.Trim(), StringComparison.Ordinal);
+        await using var transaction = canMatchSupplier && _db.Database.CurrentTransaction is null
+            ? await _db.Database.BeginTransactionAsync(ct)
+            : null;
+        if (canMatchSupplier)
+            entity.SupplierId = await FindMatchingSupplierAsync(request.SupplierUrl, ct);
+
         entity.Name = request.Name.Trim();
         entity.SupplierName = request.SupplierName?.Trim();
         entity.SupplierUrl = request.SupplierUrl?.Trim();
@@ -152,6 +178,7 @@ public sealed class ProductAndLineItemService : IProductAndLineItemService
         entity.PrimaryImageAssetId = request.PrimaryImageAssetId;
 
         await _db.SaveChangesAsync(ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
         _cache.InvalidateScope(CacheScope.ForModule(ModuleKeys.ProductCatalog));
         return MapProduct(entity, null);
     }
@@ -220,16 +247,103 @@ public sealed class ProductAndLineItemService : IProductAndLineItemService
             .ThenBy(x => x.CreatedAtUtc)
             .ToListAsync(ct);
 
-        return rows.Select(MapLineItem).ToArray();
+        var lineItemIds = rows.Select(x => x.Id).ToArray();
+        var linkedImagesByLineItem = lineItemIds.Length == 0
+            ? new Dictionary<Guid, List<Guid>>()
+            : (await _db.ImageAssociations.AsNoTracking()
+                .Where(a => a.JobLineItemId != null && lineItemIds.Contains(a.JobLineItemId.Value) &&
+                            a.ImageAsset.DeletedAtUtc == null)
+                .OrderBy(a => a.CreatedAtUtc)
+                .Select(a => new { LineItemId = a.JobLineItemId!.Value, a.ImageAssetId })
+                .ToListAsync(ct))
+                .GroupBy(x => x.LineItemId)
+                .ToDictionary(g => g.Key, g => g.Select(x => x.ImageAssetId).ToList());
+
+        return rows.Select(r => MapLineItem(r, linkedImagesByLineItem.GetValueOrDefault(r.Id))).ToArray();
     }
+
+    public async Task<IReadOnlyList<LineItemProcurementDto>> ListLineItemProcurementAsync(Guid jobId, CancellationToken ct = default)
+    {
+        _permissions.Require(ModuleKeys.Jobs, AccessLevel.Read);
+        _permissions.Require(ModuleKeys.JobLineItems, AccessLevel.Read);
+        _permissions.Require(ModuleKeys.Procurement, AccessLevel.Read);
+        if (!await _db.Jobs.AnyAsync(j => j.Id == jobId, ct))
+            throw new NotFoundServiceException("Job not found.");
+
+        var records = await _db.LineItemProcurements.AsNoTracking()
+            .Where(x => x.JobLineItem.JobId == jobId && x.JobLineItem.DeletedAtUtc == null)
+            .ToListAsync(ct);
+        return records.Select(MapLineItemProcurement).ToArray();
+    }
+
+    public async Task<LineItemProcurementDto> UpdateLineItemProcurementAsync(Guid id, UpdateLineItemProcurementRequest request, CancellationToken ct = default)
+    {
+        _permissions.Require(ModuleKeys.Jobs, AccessLevel.Read);
+        _permissions.Require(ModuleKeys.JobLineItems, AccessLevel.Read);
+        _permissions.Require(ModuleKeys.Procurement, AccessLevel.Alter);
+        if (request.IsUnavailable && string.IsNullOrWhiteSpace(request.UnavailableReason))
+            throw new ValidationServiceException("Enter a reason when the item is unavailable.");
+        if (request.UnavailableReason?.Length > 2000 || request.ProcurementNotes?.Length > 2000)
+            throw new ValidationServiceException("Procurement notes and the unavailable reason must each be 2000 characters or fewer.");
+        if (!request.LeaseId.HasValue || !request.FencingVersion.HasValue)
+            throw new ConflictServiceException("An active editing lock is required.", ErrorCodes.EditLockRequired);
+
+        await using var transaction = await _db.Database.BeginTransactionAsync(ct);
+        var item = await _db.JobLineItems.FirstOrDefaultAsync(x => x.Id == id && x.Job.DeletedAtUtc == null, ct)
+            ?? throw new NotFoundServiceException("Job line item not found.");
+        await _editLocks.EnsureActiveLeaseHeldAsync(LockableRecordType.Job, item.JobId, request.LeaseId, request.FencingVersion, ct);
+
+        var record = await _db.LineItemProcurements.FirstOrDefaultAsync(x => x.JobLineItemId == id, ct);
+        if (record is null)
+        {
+            if (request.ConcurrencyToken is not null)
+                throw new ConflictServiceException("Procurement status changed. Reload and try again.");
+            record = new LineItemProcurementEntity { Id = _ids.NewId(), JobLineItemId = id };
+            _db.LineItemProcurements.Add(record);
+        }
+        else if (!string.Equals(record.ConcurrencyToken, request.ConcurrencyToken, StringComparison.Ordinal))
+        {
+            throw new ConflictServiceException("Procurement status changed. Reload and try again.");
+        }
+
+        record.IsProcured = request.IsProcured;
+        record.ProcurementNotes = request.ProcurementNotes?.Trim();
+        record.IsUnavailable = request.IsUnavailable;
+        record.UnavailableReason = request.UnavailableReason?.Trim();
+        record.EstimatedArrivalDate = request.EstimatedArrivalDate;
+        await _db.SaveChangesAsync(ct);
+        await _editLocks.EnsureActiveLeaseHeldAsync(LockableRecordType.Job, item.JobId, request.LeaseId, request.FencingVersion, ct);
+        await transaction.CommitAsync(ct);
+        return MapLineItemProcurement(record);
+    }
+
+    private static LineItemProcurementDto MapLineItemProcurement(LineItemProcurementEntity record) => new()
+    {
+        JobLineItemId = record.JobLineItemId,
+        IsProcured = record.IsProcured,
+        ProcurementNotes = record.ProcurementNotes,
+        IsUnavailable = record.IsUnavailable,
+        UnavailableReason = record.UnavailableReason,
+        EstimatedArrivalDate = record.EstimatedArrivalDate,
+        ConcurrencyToken = record.ConcurrencyToken
+    };
 
     public async Task<JobLineItemDto> AddJobLineItemAsync(Guid jobId, UpsertJobLineItemRequest request, CancellationToken ct = default)
     {
         _permissions.Require(ModuleKeys.Jobs, AccessLevel.Read);
         _permissions.Require(ModuleKeys.JobLineItems, AccessLevel.Alter);
-        if (request.ClientId.HasValue)
+        var sourceImageUrls = NormalizeSourceImageUrls(request.SourceImageUrls);
+        if (request.ClientId.HasValue || sourceImageUrls.Length > 0)
         {
             _permissions.Require(ModuleKeys.Clients, AccessLevel.Read);
+        }
+        if (sourceImageUrls.Length > 0)
+        {
+            _permissions.Require(ModuleKeys.ImageLibrary, AccessLevel.Alter);
+            if (request.ProductId.HasValue)
+            {
+                _permissions.Require(ModuleKeys.ProductCatalog, AccessLevel.Read);
+            }
         }
         if (!request.LeaseId.HasValue || !request.FencingVersion.HasValue)
         {
@@ -260,7 +374,8 @@ public sealed class ProductAndLineItemService : IProductAndLineItemService
             Description = request.Description?.Trim(),
             RoomOrArea = request.RoomOrArea?.Trim(),
             SourceUrl = request.SourceUrl?.Trim(),
-            SelectedAttributesJson = JsonSerializer.Serialize(request.SelectedAttributes, JsonOpts),
+            Sku = NormalizeSku(request.Sku) ?? NormalizeSku(LegacySku(request.SelectedAttributes)),
+            SelectedAttributesJson = JsonSerializer.Serialize(WithoutLegacySku(request.SelectedAttributes), JsonOpts),
             RequirementsNote = request.RequirementsNote?.Trim(),
             QuantityMilli = request.QuantityMilli,
             Unit = string.IsNullOrWhiteSpace(request.Unit) ? "ea" : request.Unit.Trim(),
@@ -273,10 +388,60 @@ public sealed class ProductAndLineItemService : IProductAndLineItemService
             SortOrder = request.SortOrder
         };
         _db.JobLineItems.Add(entity);
+
+        LineItemImageImportWorkEntity? importWork = null;
+        if (sourceImageUrls.Length > 0)
+        {
+            var actorId = _actor.ActorId ?? throw new UnauthorizedServiceException();
+            var correlationId = string.IsNullOrWhiteSpace(_actor.CorrelationId)
+                ? _ids.NewId().ToString("N")
+                : _actor.CorrelationId;
+            importWork = new LineItemImageImportWorkEntity
+            {
+                Id = _ids.NewId(),
+                JobLineItemId = entity.Id,
+                JobId = jobId,
+                ClientId = clientId.Value,
+                ProductId = request.ProductId,
+                InitiatingUserId = actorId,
+                CorrelationId = correlationId,
+                LineItemTitle = entity.Title.Length <= 500 ? entity.Title : entity.Title[..500],
+                SourceImageUrlsJson = JsonSerializer.Serialize(sourceImageUrls, JsonOpts),
+                ImportedResultsJson = "[]",
+                PrimaryImageLinked = entity.ImageAssetId.HasValue,
+                State = "Queued",
+                AttemptCount = 0,
+                MaxAttempts = 10,
+                NextAttemptAtUtc = _timeProvider.GetUtcNow()
+            };
+            _db.LineItemImageImportWork.Add(importWork);
+        }
+
         await _db.SaveChangesAsync(ct);
         await _editLocks.EnsureActiveLeaseHeldAsync(LockableRecordType.Job, jobId, request.LeaseId, request.FencingVersion, ct);
         await transaction.CommitAsync(ct);
-        return MapLineItem(entity);
+
+        if (importWork is not null && _scheduler is not null)
+        {
+            try
+            {
+                await _scheduler.EnqueueImmediateAsync(
+                    ScheduledJobNames.ProcessLineItemImages,
+                    new ProcessLineItemImagesJobPayload(importWork.Id),
+                    $"Import {sourceImageUrls.Length} supplier image(s) for line item '{entity.Title}'",
+                    ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger?.LogWarning(
+                    ex,
+                    "Committed supplier image import work {WorkId} for line item {LineItemId}, but immediate background scheduling was unavailable; periodic sweep will process it.",
+                    importWork.Id,
+                    entity.Id);
+            }
+        }
+
+        return MapLineItem(entity, null);
     }
 
     public async Task<JobLineItemDto> UpdateJobLineItemAsync(Guid id, UpsertJobLineItemRequest request, CancellationToken ct = default)
@@ -299,7 +464,8 @@ public sealed class ProductAndLineItemService : IProductAndLineItemService
         entity.Description = request.Description?.Trim();
         entity.RoomOrArea = request.RoomOrArea?.Trim();
         entity.SourceUrl = request.SourceUrl?.Trim();
-        entity.SelectedAttributesJson = JsonSerializer.Serialize(request.SelectedAttributes, JsonOpts);
+        entity.Sku = NormalizeSku(request.Sku) ?? NormalizeSku(LegacySku(request.SelectedAttributes));
+        entity.SelectedAttributesJson = JsonSerializer.Serialize(WithoutLegacySku(request.SelectedAttributes), JsonOpts);
         entity.RequirementsNote = request.RequirementsNote?.Trim();
         entity.QuantityMilli = request.QuantityMilli;
         entity.Unit = string.IsNullOrWhiteSpace(request.Unit) ? "ea" : request.Unit.Trim();
@@ -312,7 +478,13 @@ public sealed class ProductAndLineItemService : IProductAndLineItemService
         entity.SortOrder = request.SortOrder;
 
         await _db.SaveChangesAsync(ct);
-        return MapLineItem(entity);
+
+        var linkedImageIds = await _db.ImageAssociations.AsNoTracking()
+            .Where(a => a.JobLineItemId == entity.Id && a.ImageAsset.DeletedAtUtc == null)
+            .OrderBy(a => a.CreatedAtUtc)
+            .Select(a => a.ImageAssetId)
+            .ToListAsync(ct);
+        return MapLineItem(entity, linkedImageIds);
     }
 
     public async Task SoftDeleteJobLineItemAsync(Guid id, string concurrencyToken, Guid? leaseId, long? fencingVersion, CancellationToken ct = default)
@@ -334,11 +506,56 @@ public sealed class ProductAndLineItemService : IProductAndLineItemService
 
     public async Task<IReadOnlyList<AuditEntryDto>> GetLineItemTimelineAsync(Guid lineItemId, CancellationToken ct = default)
     {
+        _permissions.Require(ModuleKeys.Jobs, AccessLevel.Read);
         _permissions.Require(ModuleKeys.JobLineItems, AccessLevel.Read);
+        var target = await _db.JobLineItems.IgnoreQueryFilters().AsNoTracking()
+            .Where(x => x.Id == lineItemId)
+            .Select(x => new { ItemDeleted = x.DeletedAtUtc != null, JobDeleted = x.Job.DeletedAtUtc != null })
+            .FirstOrDefaultAsync(ct) ?? throw new NotFoundServiceException("Job line item not found.");
+        if (target.ItemDeleted) _permissions.Require(ModuleKeys.JobLineItems, AccessLevel.Delete);
+        if (target.JobDeleted) _permissions.Require(ModuleKeys.Jobs, AccessLevel.Delete);
         var idStr = lineItemId.ToString("D");
+        var canViewDeletedProcurement = _permissions.Has(ModuleKeys.Procurement, AccessLevel.Delete);
+        var canViewDeletedQuotes = _permissions.Has(ModuleKeys.Quotes, AccessLevel.Delete);
+        var canViewDeletedInvoices = _permissions.Has(ModuleKeys.Invoices, AccessLevel.Delete);
+        var procurementId = _permissions.Has(ModuleKeys.Procurement, AccessLevel.Read)
+            ? await _db.LineItemProcurements.IgnoreQueryFilters().AsNoTracking()
+                .Where(x => x.JobLineItemId == lineItemId &&
+                    (x.DeletedAtUtc == null || canViewDeletedProcurement))
+                .Select(x => (Guid?)x.Id).FirstOrDefaultAsync(ct)
+            : null;
+        var procurementIdStr = procurementId?.ToString("D");
+        var quoteSettingsId = _permissions.Has(ModuleKeys.Quotes, AccessLevel.Read)
+            ? await _db.LineItemQuoteSettings.IgnoreQueryFilters().AsNoTracking()
+                .Where(x => x.JobLineItemId == lineItemId &&
+                    (x.DeletedAtUtc == null || canViewDeletedQuotes))
+                .Select(x => (Guid?)x.Id).FirstOrDefaultAsync(ct)
+            : null;
+        var quoteSettingsIdStr = quoteSettingsId?.ToString("D");
+        var canQuote = _permissions.Has(ModuleKeys.Quotes, AccessLevel.Read);
+        var canInvoice = _permissions.Has(ModuleKeys.Invoices, AccessLevel.Read);
+        var links = await _db.LineItemFinancialLinks.IgnoreQueryFilters().AsNoTracking()
+            .Where(x => x.JobLineItemId == lineItemId &&
+                ((canQuote && x.FinancialDocument.DocumentType == FinancialDocumentType.Quote &&
+                    ((x.DeletedAtUtc == null && x.FinancialDocument.DeletedAtUtc == null) || canViewDeletedQuotes)) ||
+                 (canInvoice && x.FinancialDocument.DocumentType == FinancialDocumentType.Invoice &&
+                    ((x.DeletedAtUtc == null && x.FinancialDocument.DeletedAtUtc == null) || canViewDeletedInvoices))))
+            .Select(x => new { x.Id, x.FinancialDocumentId }).ToListAsync(ct);
+        var linkIds = links.Select(x => x.Id.ToString("D")).ToArray();
+        var documentIds = links.Select(x => x.FinancialDocumentId).ToArray();
+        var paymentIds = canInvoice
+            ? (await _db.InvoicePayments.IgnoreQueryFilters().AsNoTracking()
+                .Where(x => documentIds.Contains(x.FinancialDocumentId) && (x.DeletedAtUtc == null || canViewDeletedInvoices))
+                .Select(x => x.Id).ToListAsync(ct))
+                .Select(x => x.ToString("D")).ToArray()
+            : [];
 
         return await _db.AuditEntries.AsNoTracking()
-            .Where(a => a.EntityType == nameof(JobLineItemEntity) && a.EntityId == idStr)
+            .Where(a => (a.EntityType == nameof(JobLineItemEntity) && a.EntityId == idStr) ||
+                        (procurementIdStr != null && a.EntityType == nameof(LineItemProcurementEntity) && a.EntityId == procurementIdStr) ||
+                        (quoteSettingsIdStr != null && a.EntityType == nameof(LineItemQuoteSettingsEntity) && a.EntityId == quoteSettingsIdStr) ||
+                        (a.EntityType == nameof(LineItemFinancialLinkEntity) && linkIds.Contains(a.EntityId)) ||
+                        (a.EntityType == nameof(InvoicePaidEntity) && paymentIds.Contains(a.EntityId)))
             .OrderByDescending(a => a.OccurredAtUtc)
             .Select(a => new AuditEntryDto
             {
@@ -358,12 +575,26 @@ public sealed class ProductAndLineItemService : IProductAndLineItemService
             .ToListAsync(ct);
     }
 
+    private async Task<Guid?> FindMatchingSupplierAsync(string? productUrl, CancellationToken ct)
+    {
+        Guid? supplierId = null;
+        await foreach (var supplier in _db.Suppliers.AsNoTracking().Select(s => new { s.Id, s.Links })
+            .AsAsyncEnumerable().WithCancellation(ct))
+        {
+            if (!SupplierUrlMatcher.Matches(supplier.Links, productUrl)) continue;
+            if (supplierId.HasValue) return null;
+            supplierId = supplier.Id;
+        }
+        return supplierId;
+    }
+
     private static void ValidateProductRequest(UpsertProductRequest request)
     {
         if (string.IsNullOrWhiteSpace(request.Name))
         {
             throw new ValidationServiceException("Product name is required.");
         }
+
         var currency = MoneyCents.NormalizeAndValidateCurrency(request.Currency);
         _ = new MoneyCents(request.CostCents, currency);
         _ = new MoneyCents(request.RrpCents, currency);
@@ -386,6 +617,11 @@ public sealed class ProductAndLineItemService : IProductAndLineItemService
         {
             throw new ValidationServiceException("Line item title is required.");
         }
+        var sku = request.Sku ?? LegacySku(request.SelectedAttributes);
+        if (sku?.Length > 100 || sku?.Contains('\n') == true || sku?.Contains('\r') == true)
+        {
+            throw new ValidationServiceException("SKU must be 100 characters or fewer and contain no line breaks.");
+        }
         if (request.QuantityMilli <= 0)
         {
             throw new ValidationServiceException("Quantity must be greater than zero.");
@@ -395,6 +631,35 @@ public sealed class ProductAndLineItemService : IProductAndLineItemService
         _ = new MoneyCents(request.RrpCents, currency);
         _ = new MoneyCents(request.UnitSellPriceCents, currency);
         ValidateAttributes(request.SelectedAttributes);
+        ValidateLineItemSourceImageUrls(request.SourceImageUrls);
+    }
+
+    private static void ValidateLineItemSourceImageUrls(IReadOnlyList<string>? urls)
+    {
+        if (urls is null || urls.Count == 0)
+        {
+            return;
+        }
+
+        if (urls.Count > 10 || urls.Any(url => !PublicSupplierPageFetcher.IsSafePublicImageUrl(url)))
+        {
+            throw new ValidationServiceException(
+                "Supplier image URLs must be up to 10 public HTTP(S) URLs on default ports without credentials or private query tokens.");
+        }
+    }
+
+    private static string[] NormalizeSourceImageUrls(IReadOnlyList<string>? urls)
+    {
+        if (urls is null || urls.Count == 0)
+        {
+            return [];
+        }
+
+        return urls
+            .Where(url => !string.IsNullOrWhiteSpace(url))
+            .Select(url => url.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
     }
 
     private static void ValidateAttributes(IReadOnlyList<ProductAttributeDto>? attributes)
@@ -442,10 +707,11 @@ public sealed class ProductAndLineItemService : IProductAndLineItemService
             _ => false
         };
 
-    private static ProductDto MapProduct(ProductEntity p, string? dupWarning) => new()
+    private ProductDto MapProduct(ProductEntity p, string? dupWarning) => new()
     {
         Id = p.Id,
         Name = p.Name,
+        SupplierId = _permissions.Has(ModuleKeys.Suppliers, AccessLevel.Read) ? p.SupplierId : null,
         SupplierName = p.SupplierName,
         SupplierUrl = p.SupplierUrl,
         Description = p.Description,
@@ -478,29 +744,65 @@ public sealed class ProductAndLineItemService : IProductAndLineItemService
         ConcurrencyToken = v.ConcurrencyToken
     };
 
-    private static JobLineItemDto MapLineItem(JobLineItemEntity x) => new()
+    private static JobLineItemDto MapLineItem(JobLineItemEntity x, IReadOnlyList<Guid>? linkedImageIds)
     {
-        Id = x.Id,
-        JobId = x.JobId,
-        ProductId = x.ProductId,
-        ProductVariantId = x.ProductVariantId,
-        Title = x.Title,
-        Description = x.Description,
-        RoomOrArea = x.RoomOrArea,
-        SourceUrl = x.SourceUrl,
-        SelectedAttributes = DeserializeList<ProductAttributeDto>(x.SelectedAttributesJson),
-        RequirementsNote = x.RequirementsNote,
-        QuantityMilli = x.QuantityMilli,
-        Unit = x.Unit,
-        Currency = x.Currency,
-        CostCents = x.CostCents,
-        RrpCents = x.RrpCents,
-        UnitSellPriceCents = x.UnitSellPriceCents,
-        ImageAssetId = x.ImageAssetId,
-        Notes = x.Notes,
-        SortOrder = x.SortOrder,
-        ConcurrencyToken = x.ConcurrencyToken
-    };
+        var attributes = DeserializeList<ProductAttributeDto>(x.SelectedAttributesJson);
+        var imageIds = new List<Guid>();
+        if (x.ImageAssetId.HasValue)
+        {
+            imageIds.Add(x.ImageAssetId.Value);
+        }
+        if (linkedImageIds is not null)
+        {
+            foreach (var linkedId in linkedImageIds)
+            {
+                if (!imageIds.Contains(linkedId))
+                {
+                    imageIds.Add(linkedId);
+                }
+            }
+        }
+
+        return new JobLineItemDto
+        {
+            Id = x.Id,
+            JobId = x.JobId,
+            ProductId = x.ProductId,
+            ProductVariantId = x.ProductVariantId,
+            Title = x.Title,
+            Description = x.Description,
+            RoomOrArea = x.RoomOrArea,
+            SourceUrl = x.SourceUrl,
+            Sku = x.Sku ?? attributes.FirstOrDefault(attribute =>
+                attribute.Key.Equals("sku", StringComparison.OrdinalIgnoreCase))?.Value,
+            SelectedAttributes = attributes
+                .Where(attribute => !attribute.Key.Equals("sku", StringComparison.OrdinalIgnoreCase)).ToArray(),
+            RequirementsNote = x.RequirementsNote,
+            QuantityMilli = x.QuantityMilli,
+            Unit = x.Unit,
+            Currency = x.Currency,
+            CostCents = x.CostCents,
+            RrpCents = x.RrpCents,
+            UnitSellPriceCents = x.UnitSellPriceCents,
+            ImageAssetId = x.ImageAssetId,
+            ImageAssetIds = imageIds.ToArray(),
+            Notes = x.Notes,
+            SortOrder = x.SortOrder,
+            ConcurrencyToken = x.ConcurrencyToken
+        };
+    }
+
+    private static string? NormalizeSku(string? sku)
+        => string.IsNullOrWhiteSpace(sku) ? null : sku.Trim();
+
+    private static string? LegacySku(IReadOnlyList<ProductAttributeDto>? attributes)
+        => attributes?.FirstOrDefault(attribute =>
+            string.Equals(attribute.Key, "sku", StringComparison.OrdinalIgnoreCase))?.Value;
+
+    private static IReadOnlyList<ProductAttributeDto> WithoutLegacySku(
+        IReadOnlyList<ProductAttributeDto> attributes)
+        => attributes.Where(attribute =>
+            !string.Equals(attribute.Key, "sku", StringComparison.OrdinalIgnoreCase)).ToArray();
 
     private static IReadOnlyList<T> DeserializeList<T>(string json)
     {

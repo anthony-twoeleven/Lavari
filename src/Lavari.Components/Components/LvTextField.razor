@@ -11,6 +11,7 @@
         <textarea id="@_id"
                   class="lv-textarea"
                   rows="@Rows"
+                  maxlength="@MaxLength"
                   placeholder="@Placeholder"
                   disabled="@Disabled"
                   required="@Required"
@@ -24,6 +25,8 @@
         <input id="@_id"
                class="lv-input"
                type="@InputType"
+               step="@Step"
+               maxlength="@MaxLength"
                placeholder="@Placeholder"
                disabled="@Disabled"
                required="@Required"
@@ -46,6 +49,8 @@
     [Parameter] public string? Value { get; set; }
     [Parameter] public EventCallback<string?> ValueChanged { get; set; }
     [Parameter] public string InputType { get; set; } = "text";
+    [Parameter] public string? Step { get; set; }
+    [Parameter] public int? MaxLength { get; set; }
     [Parameter] public string? Placeholder { get; set; }
     [Parameter] public bool Required { get; set; }
     [Parameter] public bool Disabled { get; set; }

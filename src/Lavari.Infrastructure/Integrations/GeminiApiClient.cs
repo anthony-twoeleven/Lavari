@@ -50,9 +50,14 @@ internal sealed partial class GeminiApiClient : IDisposable
         {
             using var response = await _client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             if (!response.IsSuccessStatusCode)
-                throw Failure($"Gemini API returned HTTP {(int)response.StatusCode}.");
+                throw Failure(
+                    $"Gemini API returned HTTP {(int)response.StatusCode}.",
+                    statusCode: (int)response.StatusCode,
+                    failureClassification: "http_status");
             if (response.Content.Headers.ContentLength > maxResponseBytes)
-                throw Failure("Gemini API response exceeded the configured size limit.");
+                throw Failure(
+                    "Gemini API response exceeded the configured size limit.",
+                    failureClassification: "response_too_large");
 
             await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
             using var buffer = new MemoryStream();
@@ -61,7 +66,9 @@ internal sealed partial class GeminiApiClient : IDisposable
             while ((count = await stream.ReadAsync(chunk, timeout.Token)) != 0)
             {
                 if (buffer.Length + count > maxResponseBytes)
-                    throw Failure("Gemini API response exceeded the configured size limit.");
+                    throw Failure(
+                        "Gemini API response exceeded the configured size limit.",
+                        failureClassification: "response_too_large");
                 buffer.Write(chunk, 0, count);
             }
 
@@ -70,19 +77,31 @@ internal sealed partial class GeminiApiClient : IDisposable
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            throw Failure("Gemini API request timed out.");
+            throw Failure(
+                "Gemini API request timed out.",
+                failureClassification: "timeout",
+                externalExceptionType: nameof(OperationCanceledException));
         }
-        catch (HttpRequestException)
+        catch (HttpRequestException ex)
         {
-            throw Failure("Gemini API request failed due to a transport error.");
+            throw Failure(
+                "Gemini API request failed due to a transport error.",
+                failureClassification: "transport",
+                externalExceptionType: ex.GetType().Name);
         }
-        catch (IOException)
+        catch (IOException ex)
         {
-            throw Failure("Gemini API response could not be read.");
+            throw Failure(
+                "Gemini API response could not be read.",
+                failureClassification: "response_read",
+                externalExceptionType: ex.GetType().Name);
         }
-        catch (JsonException)
+        catch (JsonException ex)
         {
-            throw Failure("Gemini API response was not valid JSON.");
+            throw Failure(
+                "Gemini API response was not valid JSON.",
+                failureClassification: "invalid_json",
+                externalExceptionType: ex.GetType().Name);
         }
     }
 
@@ -118,10 +137,17 @@ internal sealed partial class GeminiApiClient : IDisposable
         return count;
     }
 
-    public static ExternalIntegrationServiceException Failure(string? technicalDetails = null) => new(
+    public static ExternalIntegrationServiceException Failure(
+        string? technicalDetails = null,
+        int? statusCode = null,
+        string failureClassification = "invalid_response",
+        string? externalExceptionType = null) => new(
         "The AI provider was unavailable or returned an invalid response.",
         possibleCause: "Check the integration configuration or use manual entry.",
-        technicalDetails: technicalDetails);
+        technicalDetails: technicalDetails,
+        statusCode: statusCode,
+        failureClassification: failureClassification,
+        externalExceptionType: externalExceptionType);
 
     public void Dispose() => _client.Dispose();
 }

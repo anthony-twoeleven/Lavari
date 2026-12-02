@@ -85,6 +85,11 @@ relevant features are implemented.
 
 ### Sourcing and mood boards
 
+- Maintain global supplier records with addresses, contacts, contact details,
+  links and notes. Associate catalog products with suppliers using stable
+  references; retain existing source details and historical links when a
+  supplier is deleted. Match new or changed product URLs to an unambiguous
+  supplier link and let users review URL matches for existing unlinked products.
 - Maintain a global, reusable catalog of furniture and other products. A
   product can have supplier links, images, descriptions, product-specific
   attributes, identifiers, our purchase cost and recommended retail price
@@ -102,14 +107,18 @@ relevant features are implemented.
   selected page content, and an optional LLM suggests standard product details
   plus prompt-requested custom fields. The designer reviews and edits typed
   attributes before saving; the browser companion carries those attributes
-  into job line items. Manual entry remains available for unsupported sites,
-  cost control and accuracy.
+  into job line items. After the designer reviews and accepts a captured
+  product, process its supplier images into full-size library assets and
+  thumbnails. Manual entry remains available for unsupported sites, cost
+  control and accuracy.
 - Provide an image library for uploading and finding reusable images across
   the firm, with filters for associated clients and jobs. Access to linked
   images and associations remains permission-controlled.
 - Resize stored image assets to at most 1080p while preserving their aspect
   ratio, and provide thumbnails for browsing. Larger uploaded originals are
-  not retained; warn users that this can affect fine detail in receipts.
+  not retained; thumbnails are previews only, and mood boards use the associated
+  full-size image asset. Warn users that resizing can affect fine detail in
+  receipts.
 - Build mood boards for a job, each containing multiple company-branded
   canvases. Select images from the job's catalog of resources, upload
   additional images from outside the system, and add text. Arrange and resize
@@ -127,6 +136,12 @@ relevant features are implemented.
   entered total without lines. Show quantities, unit prices, discounts, credits,
   taxes and totals transparently; distinguish our cost from client-facing
   prices. A quote can be used as the basis for an invoice.
+- Automatically select unquoted job items for a quote. Items can be marked
+  not to quote from the item list or quote generator. Issuing a quote marks
+  its linked items quoted; a later item change makes it eligible for requoting,
+  unless it is excluded. Issuing an invoice marks its linked items invoiced;
+  marking the invoice paid completes those items when all their issued
+  invoices are paid. Draft previews do not change these states.
 - Allow users to apply discounts or credits and override a calculated total.
   Warn and obtain confirmation before a change alters an existing calculated
   total or overrides the applied total, showing the previous and proposed
@@ -142,6 +157,11 @@ relevant features are implemented.
   amounts paid and outstanding, shipping and delivery, and installation
   details. Track payment installments where relevant. These are records of
   work; automatic purchasing or payment processing is not assumed.
+- Record whether each job item is procured and whether it is unavailable,
+  independently, with procurement notes, a required reason for unavailability
+  and an optional estimated arrival date. A previously procured item can
+  subsequently be unavailable. Show authorized users the history of these
+  changes alongside the item history.
 - Capture paper receipts using a device camera or upload an existing image,
   and attach them to a job and optionally a specific item or expense. Staff
   can review the image and enter or correct its details.

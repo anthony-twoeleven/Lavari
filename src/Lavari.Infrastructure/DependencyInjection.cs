@@ -19,6 +19,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using TickerQ.DependencyInjection;
 
@@ -31,6 +32,7 @@ public static class DependencyInjection
         IConfiguration configuration,
         bool enableTickerQ = true)
     {
+        services.AddLogging();
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton<IIdGenerator, TimeOrderedIdGenerator>();
         services.AddSingleton<IFormattingService, FormattingService>();
@@ -59,10 +61,15 @@ public static class DependencyInjection
             return new GeminiApiClient(options.ApiKey);
         });
         services.TryAddSingleton<IGenerativeTextProvider>(sp =>
-            new GeminiTextProvider(sp.GetRequiredService<GeminiApiClient>()));
+            new GeminiTextProvider(
+                sp.GetRequiredService<GeminiApiClient>(),
+                sp.GetRequiredService<ILogger<GeminiTextProvider>>()));
         services.TryAddSingleton<IGenerativeImageProvider>(sp =>
-            new GeminiImageProvider(sp.GetRequiredService<GeminiApiClient>()));
+            new GeminiImageProvider(
+                sp.GetRequiredService<GeminiApiClient>(),
+                sp.GetRequiredService<ILogger<GeminiImageProvider>>()));
         services.AddSingleton<ISupplierPageFetcher, PublicSupplierPageFetcher>();
+        services.TryAddSingleton<ISupplierImageFetcher, PublicSupplierImageFetcher>();
 
         services.AddDbContext<LavariDbContext>((serviceProvider, options) =>
         {
@@ -89,6 +96,7 @@ public static class DependencyInjection
         services.AddScoped<IClientAndJobService, ClientAndJobService>();
         services.AddScoped<IJobDateService, JobDateService>();
         services.AddScoped<ITimeTrackingService, TimeTrackingService>();
+        services.AddScoped<ISupplierService, SupplierService>();
         services.AddScoped<IProductAndLineItemService, ProductAndLineItemService>();
         services.AddScoped<IImageLibraryService, ImageLibraryService>();
         services.AddScoped<IMoodBoardService, MoodBoardService>();
@@ -97,6 +105,9 @@ public static class DependencyInjection
         services.AddScoped<IIntegrationService, IntegrationService>();
         services.AddScoped<SupplierAiAuthorization>();
         services.AddScoped<SupplierAiSpendReservations>();
+        services.AddScoped<SupplierMediaAuthorization>();
+        services.AddScoped<ILineItemImageImportProcessor, LineItemImageImportProcessor>();
+        services.AddScoped<ISupplierProductImageImportProcessor, SupplierProductImageImportProcessor>();
 
         if (enableTickerQ)
         {

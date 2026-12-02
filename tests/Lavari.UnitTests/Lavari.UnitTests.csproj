@@ -13,6 +13,7 @@
     </PackageReference>
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\src\Lavari.Components\Lavari.Components.csproj" />
     <ProjectReference Include="..\..\src\Lavari.Domain\Lavari.Domain.csproj" />
     <ProjectReference Include="..\..\src\Lavari.Contracts\Lavari.Contracts.csproj" />
     <ProjectReference Include="..\..\src\Lavari.Application\Lavari.Application.csproj" />

@@ -18,6 +18,7 @@ public static class ModuleKeys
     public const string JobDates = "job_dates";
     public const string TimeTracking = "time_tracking";
     public const string ProductCatalog = "product_catalog";
+    public const string Suppliers = "suppliers";
     public const string JobLineItems = "job_line_items";
     public const string ImageLibrary = "image_library";
     public const string MoodBoards = "mood_boards";
@@ -43,6 +44,7 @@ public static class ModuleKeys
         JobDates,
         TimeTracking,
         ProductCatalog,
+        Suppliers,
         JobLineItems,
         ImageLibrary,
         MoodBoards,
@@ -80,6 +82,7 @@ public static class PermissionRegistry
         new(ModuleKeys.JobDates, "Job Dates & Milestones", "Jobs"),
         new(ModuleKeys.TimeTracking, "Time Tracking", "Jobs"),
         new(ModuleKeys.ProductCatalog, "Product Catalog", "Sourcing"),
+        new(ModuleKeys.Suppliers, "Suppliers", "Sourcing"),
         new(ModuleKeys.JobLineItems, "Job Line Items", "Sourcing"),
         new(ModuleKeys.ImageLibrary, "Image Library", "Media"),
         new(ModuleKeys.MoodBoards, "Mood Boards", "Media"),

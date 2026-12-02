@@ -23,6 +23,7 @@ public class DatabaseHotPathBenchmarks
     private LavariDbContext _db = null!;
     private ClientAndJobService _clientsAndJobs = null!;
     private ForecastingService _forecasting = null!;
+    private SupplierService _suppliers = null!;
     private Guid _clientId;
 
     [Params(25, 100)]
@@ -142,6 +143,8 @@ public class DatabaseHotPathBenchmarks
         _db.FinancialDocuments.AddRange(documents);
         _db.ProcurementItems.AddRange(procurement);
         _db.JobDates.AddRange(milestones);
+        _db.Suppliers.AddRange(Enumerable.Range(0, JobCount).Select(index =>
+            new SupplierEntity { Id = Guid.NewGuid(), Name = $"Benchmark Supplier {index:D4}", Contacts = "Contact details" }));
         await _db.SaveChangesAsync();
 
         var editLocks = new EditLockService(_db, _actor, permissions, timeProvider, ids, new NullRealtimeNotifier());
@@ -149,6 +152,7 @@ public class DatabaseHotPathBenchmarks
         _clientsAndJobs = new ClientAndJobService(
             _db, _actor, permissions, editLocks, cache, timeProvider, ids, new NullRealtimeNotifier());
         _forecasting = new ForecastingService(_db, permissions);
+        _suppliers = new SupplierService(_db, _actor, permissions, cache, timeProvider, ids, new NullRealtimeNotifier());
     }
 
     [Benchmark]
@@ -168,6 +172,10 @@ public class DatabaseHotPathBenchmarks
             Currency = "AUD"
         });
 
+    [Benchmark]
+    public Task<PagedResult<SupplierDto>> SearchPagedSuppliers()
+        => _suppliers.ListAsync(new PagedRequest { Page = 1, PageSize = 25, Search = "benchmark supplier" });
+
     [GlobalCleanup]
     public async Task CleanupAsync()
     {
@@ -186,7 +194,8 @@ public class DatabaseHotPathBenchmarks
                 [ModuleKeys.JobDates] = AccessLevel.Delete,
                 [ModuleKeys.Jobs] = AccessLevel.Delete,
                 [ModuleKeys.Procurement] = AccessLevel.Delete,
-                [ModuleKeys.Quotes] = AccessLevel.Delete
+                [ModuleKeys.Quotes] = AccessLevel.Delete,
+                [ModuleKeys.Suppliers] = AccessLevel.Read
             };
 
         public bool IsAuthenticated => true;

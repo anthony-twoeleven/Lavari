@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Lavari.Application.Abstractions;
 using Lavari.Domain.Errors;
+using Microsoft.Extensions.Logging;
 
 namespace Lavari.Infrastructure.Integrations;
 
@@ -20,7 +21,22 @@ internal sealed partial class PublicSupplierPageFetcher : ISupplierPageFetcher
     [
         "token", "auth", "signature", "secret", "password", "session", "cookie", "credential"
     ];
-    private static readonly HttpClient Client = CreateClient();
+    private static readonly HttpClient SharedClient = CreatePublicPinnedClient();
+    private readonly HttpClient _client;
+    private readonly ILogger<PublicSupplierPageFetcher> _logger;
+
+    public PublicSupplierPageFetcher(ILogger<PublicSupplierPageFetcher> logger)
+        : this(SharedClient, logger)
+    {
+    }
+
+    internal PublicSupplierPageFetcher(
+        HttpClient client,
+        ILogger<PublicSupplierPageFetcher> logger)
+    {
+        _client = client;
+        _logger = logger;
+    }
 
     [GeneratedRegex(@"(?is)<(script|style|noscript|svg|iframe|template|object|head)\b[^>]*>.*?</\1\s*>",
         RegexOptions.CultureInvariant, 1000)]
@@ -51,14 +67,22 @@ internal sealed partial class PublicSupplierPageFetcher : ISupplierPageFetcher
         timeout.CancelAfter(RequestTimeout);
         try
         {
-            using var response = await Client.SendAsync(
+            using var response = await _client.SendAsync(
                 request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             var mediaType = response.Content.Headers.ContentType?.MediaType;
             if (!response.IsSuccessStatusCode ||
                 !(string.Equals(mediaType, "text/html", StringComparison.OrdinalIgnoreCase) ||
                   string.Equals(mediaType, "application/xhtml+xml", StringComparison.OrdinalIgnoreCase)) ||
                 response.Content.Headers.ContentLength > MaxHtmlBytes)
-                throw FetchFailed();
+            {
+                var invalidContentType = response.IsSuccessStatusCode &&
+                    !(string.Equals(mediaType, "text/html", StringComparison.OrdinalIgnoreCase) ||
+                      string.Equals(mediaType, "application/xhtml+xml", StringComparison.OrdinalIgnoreCase));
+                throw FetchFailed(
+                    invalidContentType ? "unsupported_content_type" :
+                        response.IsSuccessStatusCode ? "response_too_large" : "http_status",
+                    (int)response.StatusCode);
+            }
 
             await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
             using var buffer = new MemoryStream();
@@ -67,37 +91,40 @@ internal sealed partial class PublicSupplierPageFetcher : ISupplierPageFetcher
             while ((count = await stream.ReadAsync(chunk, timeout.Token)) != 0)
             {
                 if (buffer.Length + count > MaxHtmlBytes)
-                    throw FetchFailed();
+                    throw FetchFailed("response_too_large", (int)response.StatusCode);
                 await buffer.WriteAsync(chunk.AsMemory(0, count), timeout.Token);
             }
 
             var html = Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
             var text = ExtractProductText(html, sourceUri);
             if (string.IsNullOrWhiteSpace(text))
-                throw FetchFailed();
+                throw FetchFailed("empty_product_text", (int)response.StatusCode);
             return text;
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            throw FetchFailed();
+            throw FetchFailed("timeout", exceptionType: nameof(OperationCanceledException));
         }
-        catch (HttpRequestException)
+        catch (HttpRequestException ex)
         {
-            throw FetchFailed();
+            throw FetchFailed("transport", exceptionType: ex.GetType().Name);
         }
-        catch (IOException)
+        catch (SocketException ex)
         {
-            throw FetchFailed();
+            throw FetchFailed("transport", exceptionType: ex.GetType().Name);
         }
-        catch (RegexMatchTimeoutException)
+        catch (IOException ex)
         {
-            throw FetchFailed();
+            throw FetchFailed("response_read", exceptionType: ex.GetType().Name);
+        }
+        catch (RegexMatchTimeoutException ex)
+        {
+            throw FetchFailed("html_parse_timeout", exceptionType: ex.GetType().Name);
         }
     }
 
-    internal static string ExtractProductText(string html, Uri? baseUri = null)
-    {
-        var imageUrls = ImageSourcePattern().Matches(html)
+    internal static string[] ExtractImageUrls(string html, Uri? baseUri = null)
+        => ImageSourcePattern().Matches(html)
             .Select(match => match.Groups[1].Success ? match.Groups[1].Value :
                 match.Groups[2].Success ? match.Groups[2].Value : match.Groups[3].Value)
             .Select(value => NormalizeImageReference(WebUtility.HtmlDecode(value), baseUri))
@@ -106,6 +133,10 @@ internal sealed partial class PublicSupplierPageFetcher : ISupplierPageFetcher
             .Distinct(StringComparer.Ordinal)
             .Take(10)
             .ToArray();
+
+    internal static string ExtractProductText(string html, Uri? baseUri = null)
+    {
+        var imageUrls = ExtractImageUrls(html, baseUri);
 
         var withoutActiveContent = ActiveContentPattern().Replace(html, " ");
         var withLineBreaks = BlockElementPattern().Replace(withoutActiveContent, "\n");
@@ -161,7 +192,7 @@ internal sealed partial class PublicSupplierPageFetcher : ISupplierPageFetcher
                !(bytes[0] == 0x20 && bytes[1] == 0x02);
     }
 
-    private static HttpClient CreateClient()
+    internal static HttpClient CreatePublicPinnedClient()
     {
         var handler = new SocketsHttpHandler
         {
@@ -221,17 +252,23 @@ internal sealed partial class PublicSupplierPageFetcher : ISupplierPageFetcher
                 possibleCause: "Paste the selected page text if the supplier page requires sign-in or uses a protected link.");
     }
 
+    internal static bool IsSafePublicImageUri(Uri uri)
+        => uri.IsAbsoluteUri &&
+           uri.AbsoluteUri.Length <= 2000 &&
+           uri.Scheme is ("http" or "https") &&
+           string.IsNullOrEmpty(uri.UserInfo) &&
+           string.IsNullOrEmpty(uri.Fragment) &&
+           ((uri.Scheme == "http" && uri.Port == 80) || (uri.Scheme == "https" && uri.Port == 443)) &&
+           !HasSensitiveQueryParameter(uri.Query);
+
+    internal static bool IsSafePublicImageUrl(string? value)
+        => !string.IsNullOrWhiteSpace(value) &&
+           value.Length <= 2000 &&
+           Uri.TryCreate(value.Trim(), UriKind.Absolute, out var uri) &&
+           IsSafePublicImageUri(uri);
+
     private static bool IsSafeImageReference(string value)
-    {
-        if (value.Length > 2000 ||
-            !Uri.TryCreate(value, UriKind.Absolute, out var uri) ||
-            uri.Scheme is not ("http" or "https") ||
-            !string.IsNullOrEmpty(uri.UserInfo) ||
-            !string.IsNullOrEmpty(uri.Fragment) ||
-            HasSensitiveQueryParameter(uri.Query))
-            return false;
-        return true;
-    }
+        => IsSafePublicImageUrl(value);
 
     private static string? NormalizeImageReference(string value, Uri? baseUri)
     {
@@ -265,7 +302,17 @@ internal sealed partial class PublicSupplierPageFetcher : ISupplierPageFetcher
         return (address & mask) == network;
     }
 
-    private static ExternalIntegrationServiceException FetchFailed() => new(
-        "The supplier page could not be fetched or parsed.",
-        possibleCause: "The site may block automated access or require sign-in. Paste its product text and try again.");
+    private ExternalIntegrationServiceException FetchFailed(
+        string failureKind,
+        int? statusCode = null,
+        string? exceptionType = null)
+    {
+        ExternalServiceLogging.LogFailure(
+            _logger, "SupplierPage", "FetchText", failureKind,
+            statusCode, exceptionType,
+            statusCode is null or >= 500 ? LogLevel.Error : LogLevel.Warning);
+        return new ExternalIntegrationServiceException(
+            "The supplier page could not be fetched or parsed.",
+            possibleCause: "The site may block automated access or require sign-in. Paste its product text and try again.");
+    }
 }

@@ -38,6 +38,11 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
 .attribute-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; border: 1px solid var(--outline); border-radius: 8px; padding: 6px 10px 10px; margin: 8px 0; }
 .attribute-row button { justify-self: start; }
+.attribute-group-heading { font-size: 14px; margin: 12px 0 4px; }
+#attribute-summary { display: grid; gap: 4px; margin-top: 8px; }
+#attribute-dialog { width: min(36rem, calc(100vw - 32px)); max-height: 80vh; overflow: auto; border: 1px solid var(--outline); border-radius: 12px; color: var(--on-surface); background: var(--surface); }
+#attribute-dialog::backdrop { background: rgb(0 0 0 / 55%); }
+.dialog-actions { display: flex; justify-content: end; }
 .check { display: flex; align-items: start; gap: 8px; font-weight: normal; }
 #error, #uncertain { padding: 8px; margin: 8px 0; border: 2px solid #b3261e; border-radius: 6px; }
 :focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }

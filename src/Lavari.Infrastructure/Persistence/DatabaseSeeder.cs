@@ -19,6 +19,7 @@ public sealed class DatabaseSeeder
     public const string DesignerRoleName = "Interior Designer";
     public const string ReadOnlyRoleName = "Read Only";
     public const string LlmPrincipalEmail = "llm-extractor@system.lavari.local";
+    public const string SupplierMediaPrincipalEmail = "supplier-media-processor@system.lavari.local";
     private const string LegacyDevelopmentClientName = "Sydney Harbour Developments";
 
     private static readonly (string Name, (string Name, string[] Jobs)[] Groups)[] DevelopmentClientSeeds =
@@ -80,6 +81,7 @@ public sealed class DatabaseSeeder
         await SeedErrorCodeCatalogAsync(ct);
         await SeedApplicationVariablesAsync(ct);
         await SeedLlmServicePrincipalAsync(ct);
+        await SeedSupplierMediaServicePrincipalAsync(ct);
 
         if (seedDevSuperAdmin)
         {
@@ -374,6 +376,68 @@ public sealed class DatabaseSeeder
             Id = _ids.NewId(),
             UserId = principal.Id,
             RoleId = llmRole.Id
+        });
+        await _db.SaveChangesAsync(ct);
+    }
+
+    private async Task SeedSupplierMediaServicePrincipalAsync(CancellationToken ct)
+    {
+        var normalized = SupplierMediaPrincipalEmail.ToUpperInvariant();
+        if (await _db.Users.IgnoreQueryFilters().AnyAsync(u => u.NormalizedEmail == normalized, ct))
+        {
+            return;
+        }
+
+        const string roleName = "Supplier Media Processor";
+        var mediaRole = await _db.Roles.FirstOrDefaultAsync(r => r.Name == roleName, ct);
+        if (mediaRole is null)
+        {
+            mediaRole = new RoleEntity
+            {
+                Id = _ids.NewId(),
+                Name = roleName,
+                Description = "Least-privilege background service role for importing approved supplier images into the media library and linking them to job line items.",
+                IsFullAccess = false
+            };
+            _db.Roles.Add(mediaRole);
+
+            var grants = new (string Module, AccessLevel Level)[]
+            {
+                (ModuleKeys.Clients, AccessLevel.Read),
+                (ModuleKeys.Jobs, AccessLevel.Alter),
+                (ModuleKeys.JobLineItems, AccessLevel.Alter),
+                (ModuleKeys.ProductCatalog, AccessLevel.Read),
+                (ModuleKeys.ImageLibrary, AccessLevel.Alter)
+            };
+
+            foreach (var (module, level) in grants)
+            {
+                _db.RolePermissions.Add(new RolePermissionEntity
+                {
+                    Id = _ids.NewId(),
+                    RoleId = mediaRole.Id,
+                    ModuleKey = module,
+                    AccessLevel = level
+                });
+            }
+        }
+
+        var principal = new UserEntity
+        {
+            Id = _ids.NewId(),
+            Email = SupplierMediaPrincipalEmail,
+            NormalizedEmail = normalized,
+            DisplayName = roleName,
+            PasswordHash = string.Empty,
+            IsActive = true,
+            IsSystemPrincipal = true
+        };
+        _db.Users.Add(principal);
+        _db.UserRoles.Add(new UserRoleEntity
+        {
+            Id = _ids.NewId(),
+            UserId = principal.Id,
+            RoleId = mediaRole.Id
         });
         await _db.SaveChangesAsync(ct);
     }

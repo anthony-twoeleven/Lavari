@@ -1599,6 +1599,151 @@ a.lv-btn:hover { text-decoration: none; }
   flex-wrap: wrap;
   padding-top: var(--md-sys-space-2);
 }
+
+/* Compact 2-column attribute list inside line-item dialogs */
+.lv-attr-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--md-sys-space-2);
+}
+.lv-attr-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--md-sys-space-2);
+  flex-wrap: wrap;
+}
+.lv-attr-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--md-sys-space-2);
+  min-width: 0;
+}
+.lv-attr-section-title {
+  font-size: var(--md-sys-typescale-title-small-size);
+  line-height: var(--md-sys-typescale-title-small-line);
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface);
+}
+.lv-attr-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--md-sys-shape-corner-full);
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+  font-size: var(--md-sys-typescale-label-small-size);
+  font-weight: 600;
+}
+.lv-attr-empty {
+  padding: var(--md-sys-space-3) var(--md-sys-space-4);
+  border-radius: var(--md-sys-shape-corner-medium);
+  border: 1px dashed color-mix(in srgb, var(--md-sys-color-outline-variant) 65%, transparent);
+  background: var(--md-sys-color-surface-container-lowest);
+  color: color-mix(in srgb, var(--md-sys-color-on-surface) 74%, transparent);
+  font-size: var(--md-sys-typescale-body-small-size);
+  line-height: var(--md-sys-typescale-body-small-line);
+}
+.lv-attr-grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--md-sys-space-2);
+}
+.lv-attr-item {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--md-sys-space-2);
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: var(--md-sys-shape-corner-medium);
+  border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 55%, transparent);
+  background: var(--md-sys-color-surface-container-lowest);
+}
+.lv-attr-item-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.lv-attr-item-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+.lv-attr-item-label {
+  font-size: var(--md-sys-typescale-label-medium-size);
+  line-height: var(--md-sys-typescale-label-medium-line);
+  font-weight: 600;
+  color: color-mix(in srgb, var(--md-sys-color-on-surface) 74%, transparent);
+  overflow-wrap: anywhere;
+}
+.lv-attr-item-type {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: var(--md-sys-shape-corner-full);
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+  font-size: var(--md-sys-typescale-label-small-size);
+  line-height: 1.2;
+  font-weight: 500;
+}
+.lv-attr-item-value {
+  font-size: var(--md-sys-typescale-body-medium-size);
+  line-height: var(--md-sys-typescale-body-medium-line);
+  font-weight: 500;
+  color: var(--md-sys-color-on-surface);
+  overflow-wrap: anywhere;
+}
+.lv-attr-item-unit {
+  margin-left: 4px;
+  font-weight: 400;
+  color: color-mix(in srgb, var(--md-sys-color-on-surface) 74%, transparent);
+}
+.lv-attr-item-muted {
+  color: color-mix(in srgb, var(--md-sys-color-on-surface) 58%, transparent);
+  font-weight: 400;
+}
+.lv-attr-link {
+  color: var(--md-sys-color-primary);
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+}
+.lv-attr-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 35%, transparent);
+}
+.lv-btn.lv-attr-btn {
+  min-height: 28px;
+  padding: 0 12px;
+  font-size: var(--md-sys-typescale-label-medium-size);
+}
+.lv-attr-key-hint {
+  margin: 0;
+  font-family: var(--md-sys-font-mono);
+  font-size: var(--md-sys-typescale-body-small-size);
+  line-height: var(--md-sys-typescale-body-small-line);
+  color: color-mix(in srgb, var(--md-sys-color-on-surface) 74%, transparent);
+}
+
+@media (max-width: 600px) {
+  .lv-attr-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (pointer: coarse) {
+  .lv-btn.lv-attr-btn { min-height: 48px; }
+}
 @keyframes lv-dialog-in {
   from { opacity: 0; transform: translateY(8px) scale(0.98); }
   to { opacity: 1; transform: translateY(0) scale(1); }
@@ -1612,21 +1757,190 @@ a.lv-btn:hover { text-decoration: none; }
 }
 
 /* ==========================================================================
-   13. Mood Board Canvas & Progress Indicator
+   13. Mood Board Canvas & Interactive Modification Studio
    ========================================================================== */
-.lv-canvas-stage {
-  position: relative;
-  width: 100%;
-  aspect-ratio: 16 / 9;
+.lv-canvas-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.lv-canvas-toolbar {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  height: 96px;
+  padding: 8px 12px;
+  box-sizing: border-box;
+  border-radius: var(--md-sys-shape-corner-medium);
+  background: var(--md-sys-color-surface-container-low);
+  border: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.lv-canvas-toolbar.lv-canvas-toolbar-cropping {
+  background: color-mix(in srgb, var(--md-sys-color-tertiary-container) 65%, var(--md-sys-color-surface-container-low));
+  border-color: var(--md-sys-color-tertiary);
+}
+
+.lv-canvas-toolbar-row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+
+.lv-canvas-toolbar-group {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  padding-right: 8px;
+  border-right: 1px solid var(--md-sys-color-outline-variant);
+}
+.lv-canvas-toolbar-group:last-child {
+  border-right: none;
+  padding-right: 0;
+}
+
+.lv-canvas-context-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 56px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--md-sys-shape-corner-full);
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+.lv-canvas-context-pill.active {
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+}
+
+.lv-canvas-z-label {
+  display: inline-block;
+  min-width: 34px;
+  text-align: center;
+  font-size: 0.78rem;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.lv-canvas-toolbar-hint {
+  font-size: 0.82rem;
+  color: var(--md-sys-color-on-surface-variant);
+  white-space: nowrap;
+}
+
+.lv-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: var(--md-sys-shape-corner-small);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface);
+  color: var(--md-sys-color-on-surface);
+  font-size: 0.82rem;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.lv-tool-btn:hover:not(:disabled) {
+  background: var(--md-sys-color-surface-container-high);
+}
+.lv-tool-btn.active {
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  border-color: var(--md-sys-color-primary);
+  font-weight: 700;
+}
+.lv-tool-btn.danger:hover:not(:disabled) {
+  background: var(--md-sys-color-error-container);
+  color: var(--md-sys-color-on-error-container);
+  border-color: var(--md-sys-color-error);
+}
+.lv-tool-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.lv-tool-select,
+.lv-tool-number {
+  height: 30px;
+  padding: 0 6px;
+  border-radius: var(--md-sys-shape-corner-small);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface);
+  color: var(--md-sys-color-on-surface);
+  font-size: 0.82rem;
+}
+.lv-tool-select:disabled,
+.lv-tool-number:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.lv-tool-number {
+  width: 64px;
+}
+
+.lv-color-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.78rem;
+  color: var(--md-sys-color-on-surface-variant);
+}
+.lv-color-input {
+  width: 28px;
+  height: 28px;
+  padding: 1px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-corner-extra-small);
+  background: var(--md-sys-color-surface);
+  cursor: pointer;
+}
+.lv-swatch-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.lv-swatch {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid var(--md-sys-color-outline);
+  cursor: pointer;
+  padding: 0;
+}
+.lv-swatch:hover {
+  transform: scale(1.15);
+}
+
+.lv-canvas-frame {
   border-radius: var(--md-sys-shape-corner-medium);
   border: 1px solid var(--md-sys-color-outline-variant);
   overflow: hidden;
-  box-shadow: var(--md-sys-elevation-level1);
+  box-shadow: var(--md-sys-elevation-level2);
+  background: var(--md-sys-color-surface);
 }
+
 .lv-canvas-brand-bar {
-  position: absolute;
-  top: 0; left: 0; right: 0;
-  height: 36px;
+  height: 38px;
   padding: 0 14px;
   display: flex;
   align-items: center;
@@ -1634,18 +1948,249 @@ a.lv-btn:hover { text-decoration: none; }
   color: #FFFFFF;
   font-size: var(--md-sys-typescale-label-medium-size);
   font-weight: 600;
-  z-index: 50;
 }
+
+.lv-canvas-stage {
+  position: relative;
+  width: 100%;
+  container-type: inline-size;
+  overflow: hidden;
+  user-select: none;
+  touch-action: none;
+}
+
 .lv-canvas-item {
   position: absolute;
-  border: 1px dashed var(--md-sys-color-outline);
-  border-radius: var(--md-sys-shape-corner-extra-small);
-  overflow: hidden;
-  background: rgba(255, 255, 255, 0.4);
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  cursor: grab;
+  transform-origin: center center;
+}
+.lv-canvas-item:hover {
+  border-color: color-mix(in srgb, var(--md-sys-color-primary) 55%, transparent);
 }
 .lv-canvas-item.selected {
   border: 2px solid var(--md-sys-color-primary);
-  box-shadow: 0 0 0 3px var(--md-sys-color-primary-container);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--md-sys-color-primary) 24%, transparent);
+}
+.lv-canvas-item.lv-canvas-dragging {
+  cursor: grabbing;
+}
+.lv-canvas-item.editing-text {
+  cursor: text;
+  user-select: text;
+  touch-action: auto;
+}
+
+.lv-canvas-img-viewport {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+}
+.lv-canvas-img-full {
+  position: absolute;
+  max-width: none;
+  max-height: none;
+  display: block;
+  user-select: none;
+  -webkit-user-drag: none;
+  pointer-events: none;
+}
+
+.lv-canvas-text-box {
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  padding: calc(8 * 100cqw / var(--canvas-w));
+  overflow: hidden;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+  white-space: pre-wrap;
+}
+.lv-canvas-rich-editor {
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  outline: none;
+  cursor: text;
+  user-select: text;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+}
+
+.lv-canvas-text-drag-bar {
+  position: absolute;
+  top: -22px;
+  left: 0;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 4px 4px 0 0;
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: grab;
+  white-space: nowrap;
+  z-index: 4;
+}
+
+/* 8 Resize Handles + Rotate Handle */
+.lv-canvas-handle {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #FFFFFF;
+  border: 2px solid var(--md-sys-color-primary);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  z-index: 5;
+  transform: translate(-50%, -50%);
+}
+.lv-canvas-handle.nw { left: 0%; top: 0%; cursor: nwse-resize; }
+.lv-canvas-handle.n  { left: 50%; top: 0%; cursor: ns-resize; border-radius: 3px; width: 18px; height: 8px; }
+.lv-canvas-handle.ne { left: 100%; top: 0%; cursor: nesw-resize; }
+.lv-canvas-handle.e  { left: 100%; top: 50%; cursor: ew-resize; border-radius: 3px; width: 8px; height: 18px; }
+.lv-canvas-handle.se { left: 100%; top: 100%; cursor: nwse-resize; }
+.lv-canvas-handle.s  { left: 50%; top: 100%; cursor: ns-resize; border-radius: 3px; width: 18px; height: 8px; }
+.lv-canvas-handle.sw { left: 0%; top: 100%; cursor: nesw-resize; }
+.lv-canvas-handle.w  { left: 0%; top: 50%; cursor: ew-resize; border-radius: 3px; width: 8px; height: 18px; }
+
+.lv-canvas-rotate-stem {
+  position: absolute;
+  left: 50%;
+  top: -26px;
+  width: 2px;
+  height: 26px;
+  background: var(--md-sys-color-primary);
+  transform: translateX(-50%);
+  pointer-events: none;
+  z-index: 4;
+}
+.lv-canvas-rotate-handle {
+  position: absolute;
+  left: 50%;
+  top: -32px;
+  width: 22px;
+  height: 22px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+  border: 2px solid #FFFFFF;
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  line-height: 1;
+  cursor: grab;
+  z-index: 6;
+}
+.lv-canvas-rot-readout {
+  display: none;
+  position: absolute;
+  left: 50%;
+  top: -54px;
+  transform: translateX(-50%);
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(20, 18, 24, 0.88);
+  color: #FFFFFF;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 7;
+}
+
+/* Interactive Image Crop Mode */
+.lv-canvas-crop-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(15, 13, 18, 0.45);
+  z-index: 9000;
+}
+.lv-canvas-crop-overlay {
+  position: absolute;
+  transform-origin: center center;
+  z-index: 9001;
+}
+.lv-canvas-crop-bg-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  pointer-events: none;
+  user-select: none;
+}
+.lv-canvas-crop-frame {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid #FFFFFF;
+  box-shadow: 0 0 0 1px var(--md-sys-color-primary), 0 0 0 9999px rgba(15, 13, 18, 0.58);
+  cursor: move;
+  z-index: 2;
+}
+.lv-canvas-crop-grid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(to right, rgba(255,255,255,0.35) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255,255,255,0.35) 1px, transparent 1px);
+  background-size: 33.333% 33.333%;
+}
+.lv-canvas-crop-handle {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  background: #FFFFFF;
+  border: 2px solid var(--md-sys-color-primary);
+  border-radius: 2px;
+  transform: translate(-50%, -50%);
+  z-index: 3;
+}
+.lv-canvas-crop-handle.nw { left: 0%; top: 0%; cursor: nwse-resize; }
+.lv-canvas-crop-handle.n  { left: 50%; top: 0%; cursor: ns-resize; width: 22px; height: 8px; }
+.lv-canvas-crop-handle.ne { left: 100%; top: 0%; cursor: nesw-resize; }
+.lv-canvas-crop-handle.e  { left: 100%; top: 50%; cursor: ew-resize; width: 8px; height: 22px; }
+.lv-canvas-crop-handle.se { left: 100%; top: 100%; cursor: nwse-resize; }
+.lv-canvas-crop-handle.s  { left: 50%; top: 100%; cursor: ns-resize; width: 22px; height: 8px; }
+.lv-canvas-crop-handle.sw { left: 0%; top: 100%; cursor: nesw-resize; }
+.lv-canvas-crop-handle.w  { left: 0%; top: 50%; cursor: ew-resize; width: 8px; height: 22px; }
+
+.lv-canvas-crop-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--md-sys-shape-corner-medium);
+  background: var(--md-sys-color-tertiary-container);
+  color: var(--md-sys-color-on-tertiary-container);
+  border: 1px solid var(--md-sys-color-tertiary);
+}
+
+.lv-canvas-inspector-card {
+  padding: 10px 12px;
+  border-radius: var(--md-sys-shape-corner-medium);
+  background: var(--md-sys-color-surface-container-low);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lv-canvas-el-row-selected {
+  background: color-mix(in srgb, var(--md-sys-color-primary-container) 35%, transparent);
 }
 
 .lv-spinner {

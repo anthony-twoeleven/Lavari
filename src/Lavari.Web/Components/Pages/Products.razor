@@ -168,7 +168,7 @@
                 <LvButton Variant="tonal" Small="true" OnClick="AddAttribute">Add attribute</LvButton>
             </div>
             <LvTextField Label="Supplier image references (one URL per line)" Multiline="true" Value="@_sourceImageUrlsText" ValueChanged="v => _sourceImageUrlsText = v ?? string.Empty" />
-            <small>These URLs are saved as references only; Lavari will not fetch or display them. To use an image, download it yourself and upload it through the Media Library after confirming usage rights.</small>
+            <small>Supplier-captured images are queued for Media Library processing after you review and accept the product. Other image URLs remain references until you choose to import them when assigning the product to a job.</small>
         </div>
     </ChildContent>
     <Actions>
@@ -195,6 +195,13 @@
                     <option value="@job.Id">@job.ClientName — @job.Name</option>
                 }
             </select>
+            @if (_assignProduct is not null && _assignProduct.SourceImageUrls.Count > 0 && AppState.Can(ModuleKeys.ImageLibrary, AccessLevel.Alter))
+            {
+                <label class="lv-row" style="font-size:0.86rem">
+                    <input type="checkbox" @bind="_assignImportImages" />
+                    Import @_assignProduct.SourceImageUrls.Count supplier image(s) into the Media Library and link them to this line item in the background.
+                </label>
+            }
             @if (!string.IsNullOrWhiteSpace(_assignmentInfo))
             {
                 <div class="lv-banner-warning">@_assignmentInfo</div>
@@ -317,6 +324,7 @@
     private Guid? _selectedJobId;
     private string _jobSearch = string.Empty;
     private string? _assignmentInfo;
+    private bool _assignImportImages = true;
 
     protected override Task OnInitializedAsync() => LoadAsync();
 
@@ -500,7 +508,7 @@
                 }
                 var productResponse = await Api.GetAsync<ProductDto>($"/api/products/{productId}");
                 if (!productResponse.IsSuccess) { _error = productResponse.Error; return; }
-                _notice = $"Product created from the supplier draft. Source image references were retained; no remote image was downloaded.";
+                _notice = "Product created from the supplier draft. Its supplier images have been queued for Media Library processing and linked to the product.";
             }
             else if (_editingProductId.HasValue)
             {
@@ -540,6 +548,7 @@
         _assignProduct = product;
         _selectedJobId = null;
         _jobSearch = string.Empty;
+        _assignImportImages = product.SourceImageUrls.Count > 0 && AppState.Can(ModuleKeys.ImageLibrary, AccessLevel.Alter);
         _showAssignModal = true;
         await LoadAssignableJobsAsync();
     }
@@ -594,13 +603,19 @@
             }
 
             var product = _assignProduct;
+            var sourceImageUrls = _assignImportImages && AppState.Can(ModuleKeys.ImageLibrary, AccessLevel.Alter)
+                ? product.SourceImageUrls
+                : [];
             var result = await Api.PostAsync<JobLineItemDto>($"/api/jobs/{jobId}/line-items", new UpsertJobLineItemRequest
             {
                 ProductId = product.Id,
                 Title = product.Name,
                 Description = product.Description,
                 SourceUrl = product.SupplierUrl,
-                SelectedAttributes = product.Attributes,
+                Sku = product.Attributes
+                    .FirstOrDefault(attribute => attribute.Key.Equals("sku", StringComparison.OrdinalIgnoreCase))?.Value,
+                SelectedAttributes = product.Attributes
+                    .Where(attribute => !attribute.Key.Equals("sku", StringComparison.OrdinalIgnoreCase)).ToArray(),
                 QuantityMilli = 1000,
                 Unit = "ea",
                 Currency = product.Currency,
@@ -608,12 +623,15 @@
                 RrpCents = product.RrpCents,
                 UnitSellPriceCents = product.RrpCents,
                 ImageAssetId = product.PrimaryImageAssetId,
+                SourceImageUrls = sourceImageUrls,
                 LeaseId = lease.LeaseId,
                 FencingVersion = lease.FencingVersion
             });
             if (!result.IsSuccess) { _error = result.Error; return; }
             _showAssignModal = false;
-            _notice = $"Added '{product.Name}' to the selected job. The job line item is independent and can be edited without changing the catalog product.";
+            _notice = sourceImageUrls.Count > 0
+                ? $"Added '{product.Name}' to the selected job and queued {sourceImageUrls.Count} supplier image(s) for Media Library processing."
+                : $"Added '{product.Name}' to the selected job. The job line item is independent and can be edited without changing the catalog product.";
         }
         finally
         {

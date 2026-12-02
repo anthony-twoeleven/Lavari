@@ -52,6 +52,54 @@ public sealed class ApiEndToEndTests : IDisposable
     }
 
     [Fact]
+    public async Task Suppliers_ApiRequiresGrantsAndLinksProducts()
+    {
+        using var anonymous = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync("/api/suppliers")).StatusCode);
+        using var admin = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false, HandleCookies = true });
+        await SignInAsync(admin, DatabaseSeeder.DefaultDevSuperAdminEmail, DatabaseSeeder.DefaultDevSuperAdminPassword);
+        var supplierResponse = await admin.PostAsJsonAsync("/api/suppliers", new UpsertSupplierRequest
+        {
+            Name = "Test supplier", Contacts = "Alex: 123", Links = "https://example.test"
+        });
+        supplierResponse.EnsureSuccessStatusCode();
+        var supplier = (await supplierResponse.Content.ReadFromJsonAsync<SupplierDto>(JsonOpts))!;
+        var productResponse = await admin.PostAsJsonAsync("/api/products", new UpsertProductRequest { Name = "Test product", Currency = "AUD" });
+        productResponse.EnsureSuccessStatusCode();
+        var product = (await productResponse.Content.ReadFromJsonAsync<ProductDto>(JsonOpts))!;
+        var association = await admin.PutAsJsonAsync($"/api/products/{product.Id}/supplier",
+            new SetProductSupplierRequest { SupplierId = supplier.Id, ConcurrencyToken = product.ConcurrencyToken });
+        Assert.Equal(HttpStatusCode.NoContent, association.StatusCode);
+        var linked = await admin.GetFromJsonAsync<PagedResult<SupplierProductDto>>($"/api/suppliers/{supplier.Id}/products", JsonOpts);
+        Assert.Equal(product.Id, Assert.Single(linked!.Items).Id);
+        var matches = await admin.GetFromJsonAsync<SupplierProductMatchesDto>($"/api/suppliers/{supplier.Id}/product-matches", JsonOpts);
+        Assert.Empty(matches!.Items);
+
+        var password = $"Test-{Guid.NewGuid():N}!";
+        var email = $"no-supplier-{Guid.NewGuid():N}@example.test";
+        var roleResponse = await admin.PostAsJsonAsync("/api/admin/roles", new UpsertRoleRequest
+        {
+            Name = $"Products only {Guid.NewGuid():N}", Description = "No supplier access", IsFullAccess = false,
+            ModulePermissions = new Dictionary<string, int> { [ModuleKeys.ProductCatalog] = (int)AccessLevel.Alter }
+        });
+        roleResponse.EnsureSuccessStatusCode();
+        var role = (await roleResponse.Content.ReadFromJsonAsync<RoleDto>(JsonOpts))!;
+        var userResponse = await admin.PostAsJsonAsync("/api/admin/users", new CreateUserRequest
+        {
+            Email = email, DisplayName = "Product editor", Password = password, RoleIds = [role.Id]
+        });
+        userResponse.EnsureSuccessStatusCode();
+        using var user = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false, HandleCookies = true });
+        await SignInAsync(user, email, password);
+        Assert.Equal(HttpStatusCode.Forbidden, (await user.GetAsync("/api/suppliers")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await user.GetAsync($"/api/suppliers/{supplier.Id}/product-matches")).StatusCode);
+        Assert.Null((await user.GetFromJsonAsync<ProductDto>($"/api/products/{product.Id}", JsonOpts))!.SupplierId);
+        var denied = await user.PutAsJsonAsync($"/api/products/{product.Id}/supplier",
+            new SetProductSupplierRequest { SupplierId = null, ConcurrencyToken = product.ConcurrencyToken });
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+    }
+
+    [Fact]
     public async Task Appearance_IsPrivateAuthorizedAuditedAndConcurrencyChecked()
     {
         using var anonymous = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
@@ -154,7 +202,8 @@ public sealed class ApiEndToEndTests : IDisposable
         var request = new SupplierCaptureRequest
         {
             ClientId = client!.Id, JobId = job!.Id, SourceUrl = "https://supplier.example/item",
-            PageTextContent = "Sample chair\n$125.00\nprivate selected detail", UserConfirmedConsent = true
+            PageTextContent = "Sample chair\n$125.00\nprivate selected detail", CurrencyHint = "NZD",
+            UserConfirmedConsent = true
         };
         Assert.Equal(HttpStatusCode.BadRequest, (await admin.PostAsJsonAsync("/api/integrations/supplier-capture",
             request with { UserConfirmedConsent = false })).StatusCode);
@@ -182,6 +231,11 @@ public sealed class ApiEndToEndTests : IDisposable
         Assert.Equal("LocalHeuristicDraft", draft.ProviderName);
         Assert.Equal(string.Empty, draft.ModelName);
         Assert.Contains("Sample chair", draft.ExtractedJson);
+        using (var extracted = JsonDocument.Parse(draft.ExtractedJson))
+        {
+            Assert.Equal(12500, extracted.RootElement.GetProperty("candidateRrpCents").GetInt64());
+            Assert.Equal("NZD", extracted.RootElement.GetProperty("currency").GetString());
+        }
 
         using (var scope = _factory.Services.CreateScope())
         {
@@ -203,6 +257,7 @@ public sealed class ApiEndToEndTests : IDisposable
             RrpCents = 12500,
             Attributes =
             [
+                new ProductAttributeDto { Key = "sku", Label = "SKU", Value = "CHAIR-001" },
                 new ProductAttributeDto { Key = "material", Label = "Material", Value = "Timber" },
                 new ProductAttributeDto { Key = "selected-size", Label = "Selected size", Value = "500x760" },
                 new ProductAttributeDto
@@ -284,10 +339,46 @@ public sealed class ApiEndToEndTests : IDisposable
         var lineItem = (await lineItemResponse.Content.ReadFromJsonAsync<JobLineItemDto>(JsonOpts))!;
         Assert.Equal(savedProduct.Id, lineItem.ProductId);
         Assert.Equal(savedProduct.Name, lineItem.Title);
+        Assert.Equal("CHAIR-001", lineItem.Sku);
+        Assert.DoesNotContain(lineItem.SelectedAttributes, attribute =>
+            attribute.Key.Equals("sku", StringComparison.OrdinalIgnoreCase));
         Assert.Contains(lineItem.SelectedAttributes, attribute =>
             attribute.Key == "selected-size" && attribute.Value == "500x760");
         Assert.Contains(lineItem.SelectedAttributes, attribute =>
             attribute.Key == "height" && attribute.ValueType == ProductAttributeValueTypes.Number && attribute.Unit == "mm");
+
+        var updateLineItemResponse = await admin.PutAsJsonAsync($"/api/line-items/{lineItem.Id}", new UpsertJobLineItemRequest
+        {
+            ProductId = lineItem.ProductId,
+            ProductVariantId = lineItem.ProductVariantId,
+            Title = lineItem.Title,
+            Description = lineItem.Description,
+            RoomOrArea = lineItem.RoomOrArea,
+            SourceUrl = lineItem.SourceUrl,
+            Sku = lineItem.Sku,
+            SelectedAttributes = lineItem.SelectedAttributes.Select(attribute =>
+                attribute.Key == "selected-frame-color" ? attribute with { Value = "Black" } : attribute).ToArray(),
+            RequirementsNote = lineItem.RequirementsNote,
+            QuantityMilli = lineItem.QuantityMilli,
+            Unit = lineItem.Unit,
+            Currency = lineItem.Currency,
+            CostCents = lineItem.CostCents,
+            RrpCents = lineItem.RrpCents,
+            UnitSellPriceCents = lineItem.UnitSellPriceCents,
+            ImageAssetId = lineItem.ImageAssetId,
+            Notes = lineItem.Notes,
+            SortOrder = lineItem.SortOrder,
+            ConcurrencyToken = lineItem.ConcurrencyToken,
+            LeaseId = jobLease.LeaseId,
+            FencingVersion = jobLease.FencingVersion
+        });
+        updateLineItemResponse.EnsureSuccessStatusCode();
+        var updatedLineItem = (await updateLineItemResponse.Content.ReadFromJsonAsync<JobLineItemDto>(JsonOpts))!;
+        Assert.Contains(updatedLineItem.SelectedAttributes, attribute =>
+            attribute.Key == "selected-frame-color" && attribute.Value == "Black");
+        Assert.Contains(updatedLineItem.SelectedAttributes, attribute =>
+            attribute.Key == "height" && attribute.ValueType == ProductAttributeValueTypes.Number && attribute.Unit == "mm");
+        Assert.Equal("CHAIR-001", updatedLineItem.Sku);
 
         var updateProductRequest = productRequest with
         {
@@ -303,6 +394,7 @@ public sealed class ApiEndToEndTests : IDisposable
         Assert.Equal(HttpStatusCode.Conflict, staleProductUpdate.StatusCode);
         var jobItems = await admin.GetFromJsonAsync<List<JobLineItemDto>>($"/api/jobs/{job.Id}/line-items", JsonOpts);
         Assert.Equal(savedProduct.Name, jobItems!.Single().Title);
+        Assert.Equal("CHAIR-001", jobItems!.Single().Sku);
 
         (await admin.PostAsJsonAsync("/api/locks/release", new EditLockActionRequest
         {

@@ -198,6 +198,33 @@ public static class LavariApiEndpoints
             return Results.NoContent();
         });
 
+        // --- Suppliers ---
+        api.MapGet("/suppliers", (ISupplierService svc, int page = 1, int pageSize = 25, string? search = null, bool includeDeleted = false, CancellationToken ct = default) =>
+            svc.ListAsync(new PagedRequest { Page = page, PageSize = pageSize, Search = search, IncludeDeleted = includeDeleted }, ct));
+        api.MapPost("/suppliers", (UpsertSupplierRequest req, ISupplierService svc, CancellationToken ct) => svc.CreateAsync(req, ct));
+        api.MapPut("/suppliers/{id:guid}", (Guid id, UpsertSupplierRequest req, ISupplierService svc, CancellationToken ct) => svc.UpdateAsync(id, req, ct));
+        api.MapDelete("/suppliers/{id:guid}", async (Guid id, [FromQuery] string token, ISupplierService svc, CancellationToken ct) =>
+        {
+            await svc.SoftDeleteAsync(id, token, ct);
+            return Results.NoContent();
+        });
+        api.MapPost("/suppliers/{id:guid}/restore", async (Guid id, [FromQuery] string token, ISupplierService svc, CancellationToken ct) =>
+        {
+            await svc.RestoreAsync(id, token, ct);
+            return Results.NoContent();
+        });
+        api.MapGet("/suppliers/{id:guid}/products", (Guid id, ISupplierService svc, int page = 1, int pageSize = 25, CancellationToken ct = default) =>
+            svc.ListProductsAsync(id, new PagedRequest { Page = page, PageSize = pageSize }, ct));
+        api.MapGet("/suppliers/{id:guid}/product-matches", (Guid id, ISupplierService svc, int offset = 0, int pageSize = 25, CancellationToken ct = default) =>
+            svc.ListProductMatchesAsync(id, offset, pageSize, ct));
+        api.MapGet("/suppliers/{id:guid}/history", (Guid id, ISupplierService svc, int page = 1, int pageSize = 25, CancellationToken ct = default) =>
+            svc.HistoryAsync(id, new PagedRequest { Page = page, PageSize = pageSize }, ct));
+        api.MapPut("/products/{id:guid}/supplier", async (Guid id, SetProductSupplierRequest req, ISupplierService svc, CancellationToken ct) =>
+        {
+            await svc.SetProductSupplierAsync(id, req, ct);
+            return Results.NoContent();
+        });
+
         // --- Product Catalog & Job Line Items ---
         api.MapGet("/products", (IProductAndLineItemService svc, int page = 1, int pageSize = 25, string? search = null, bool includeDeleted = false, CancellationToken ct = default) =>
             svc.ListProductsAsync(new PagedRequest { Page = page, PageSize = pageSize, Search = search, IncludeDeleted = includeDeleted }, ct));
@@ -213,6 +240,8 @@ public static class LavariApiEndpoints
             svc.AddVariantAsync(productId, req, ct));
 
         api.MapGet("/jobs/{jobId:guid}/line-items", (Guid jobId, IProductAndLineItemService svc, CancellationToken ct) => svc.ListJobLineItemsAsync(jobId, ct));
+        api.MapGet("/jobs/{jobId:guid}/line-item-procurement", (Guid jobId, IProductAndLineItemService svc, CancellationToken ct) => svc.ListLineItemProcurementAsync(jobId, ct));
+        api.MapPut("/line-items/{id:guid}/procurement", (Guid id, UpdateLineItemProcurementRequest req, IProductAndLineItemService svc, CancellationToken ct) => svc.UpdateLineItemProcurementAsync(id, req, ct));
         api.MapPost("/jobs/{jobId:guid}/line-items", (Guid jobId, UpsertJobLineItemRequest req, IProductAndLineItemService svc, CancellationToken ct) => svc.AddJobLineItemAsync(jobId, req, ct));
         api.MapPut("/line-items/{id:guid}", (Guid id, UpsertJobLineItemRequest req, IProductAndLineItemService svc, CancellationToken ct) => svc.UpdateJobLineItemAsync(id, req, ct));
         api.MapDelete("/line-items/{id:guid}", async (Guid id, [FromQuery] string token, Guid? leaseId, long? fencingVersion, IProductAndLineItemService svc, CancellationToken ct) =>
@@ -246,7 +275,7 @@ public static class LavariApiEndpoints
             return await svc.UploadAsync(title, description, provenance, rightsConfirmed, isGlobal, clientId, jobId, productId, moodBoardId, ms.ToArray(), file.ContentType, ct);
         }).DisableAntiforgery();
 
-        api.MapGet("/images/{id:guid}/content", async (Guid id, bool thumb, IImageLibraryService svc, CancellationToken ct) =>
+        api.MapGet("/images/{id:guid}/content", async (Guid id, IImageLibraryService svc, bool thumb = false, CancellationToken ct = default) =>
         {
             var (bytes, contentType) = await svc.ReadImageBytesAsync(id, thumb, ct);
             return Results.File(bytes, contentType);
@@ -281,8 +310,12 @@ public static class LavariApiEndpoints
         api.MapPost("/documents/{quoteId:guid}/convert-to-invoice", (Guid quoteId, IFinancialDocumentService svc, CancellationToken ct) => svc.ConvertQuoteToInvoiceAsync(quoteId, ct));
         api.MapPost("/documents/{id:guid}/docx", (Guid id, bool isDraft, IFinancialDocumentService svc, CancellationToken ct) => svc.GenerateDocxAsync(id, isDraft, ct));
         api.MapPost("/documents/{id:guid}/pdf", (Guid id, bool isDraft, IFinancialDocumentService svc, CancellationToken ct) => svc.SaveAsPdfAsync(id, isDraft, ct));
-        api.MapPost("/documents/{id:guid}/issue", (Guid id, [FromQuery] string token, Guid? leaseId, long? fencingVersion, IFinancialDocumentService svc, CancellationToken ct) =>
-            svc.IssueAsync(id, token, leaseId, fencingVersion, ct));
+        api.MapPost("/documents/{id:guid}/issue", (Guid id, [FromQuery] string token, Guid? leaseId, long? fencingVersion, Guid? jobLeaseId, long? jobFencingVersion, IFinancialDocumentService svc, CancellationToken ct) =>
+            svc.IssueAsync(id, token, leaseId, fencingVersion, jobLeaseId, jobFencingVersion, ct));
+        api.MapPost("/documents/{id:guid}/paid", (Guid id, MarkInvoicePaidRequest req, IFinancialDocumentService svc, CancellationToken ct) => svc.MarkPaidAsync(id, req, ct));
+        api.MapGet("/documents/{id:guid}/history", (Guid id, IFinancialDocumentService svc, CancellationToken ct) => svc.GetDocumentHistoryAsync(id, ct));
+        api.MapGet("/jobs/{jobId:guid}/line-item-financial-status", (Guid jobId, IFinancialDocumentService svc, CancellationToken ct) => svc.ListLineItemFinancialStatusAsync(jobId, ct));
+        api.MapPut("/line-items/{id:guid}/quote-exclusion", (Guid id, SetLineItemQuoteExclusionRequest req, IFinancialDocumentService svc, CancellationToken ct) => svc.SetLineItemQuoteExclusionAsync(id, req, ct));
 
         api.MapGet("/jobs/{jobId:guid}/artifacts", (Guid jobId, ArtifactSourceType? sourceType, Guid? sourceId, IFinancialDocumentService svc, CancellationToken ct) =>
             svc.ListArtifactsAsync(jobId, sourceType, sourceId, ct));

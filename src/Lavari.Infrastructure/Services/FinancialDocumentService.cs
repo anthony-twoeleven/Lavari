@@ -2,6 +2,7 @@ using System.Text.Json;
 using Lavari.Application.Abstractions;
 using Lavari.Application.Locking;
 using Lavari.Application.Services;
+using Lavari.Contracts.Admin;
 using Lavari.Contracts.Business;
 using Lavari.Contracts.Common;
 using Lavari.Contracts.Locking;
@@ -81,6 +82,7 @@ public sealed class FinancialDocumentService : IFinancialDocumentService
 
         var query = _db.FinancialDocuments.AsNoTracking()
             .Include(d => d.Job).ThenInclude(j => j.Client)
+            .Include(d => d.Paid)
             .Include(d => d.Lines)
             .Include(d => d.Adjustments)
             .Where(d => d.JobId == jobId);
@@ -105,6 +107,7 @@ public sealed class FinancialDocumentService : IFinancialDocumentService
     {
         var doc = await _db.FinancialDocuments.AsNoTracking()
             .Include(d => d.Job).ThenInclude(j => j.Client)
+            .Include(d => d.Paid)
             .Include(d => d.Lines)
             .Include(d => d.Adjustments)
             .FirstOrDefaultAsync(d => d.Id == documentId, ct)
@@ -133,6 +136,10 @@ public sealed class FinancialDocumentService : IFinancialDocumentService
         var taxBps = request.TaxBasisPoints ?? defaultTaxBps;
         var depositBps = request.DepositBasisPoints ?? defaultDepositBps;
 
+        if (docType == FinancialDocumentType.Quote)
+            await ValidateQuoteSourcesAsync(job.Id, currency, request.Lines
+                .Where(l => l.LineSourceType == FinancialLineSourceType.JobLineItem)
+                .Select(l => (l.SourceEntityId, l.SourceEntityVersion)).ToArray(), ct);
         var totals = ComputeTotals(mode, currency, taxBps, depositBps, request.ManualTotalCents, request.Lines, request.Adjustments);
         var number = await GenerateNextDocumentNumberAsync(docType, ct);
 
@@ -248,6 +255,10 @@ public sealed class FinancialDocumentService : IFinancialDocumentService
         }
 
         var mode = NormalizeCalculationMode(request.CalculationMode);
+        if (doc.DocumentType == FinancialDocumentType.Quote)
+            await ValidateQuoteSourcesAsync(doc.JobId, doc.Currency, request.Lines
+                .Where(l => l.LineSourceType == FinancialLineSourceType.JobLineItem)
+                .Select(l => (l.SourceEntityId, l.SourceEntityVersion)).ToArray(), ct);
         var totals = ComputeTotals(mode, doc.Currency, request.TaxBasisPoints, request.DepositBasisPoints, request.ManualTotalCents, request.Lines, request.Adjustments);
 
         // Spec: Warn and require confirmation before changing an existing calculated total or applied total!
@@ -442,6 +453,10 @@ public sealed class FinancialDocumentService : IFinancialDocumentService
     {
         var doc = await GetAsync(documentId, ct);
         _permissions.Require(ModuleForDocType(doc.DocumentType), AccessLevel.Read);
+        if (doc.Status == "Draft" && doc.DocumentType == FinancialDocumentType.Quote)
+            await ValidateQuoteSourcesAsync(doc.JobId, doc.Currency, doc.Lines
+                .Where(l => l.LineSourceType == FinancialLineSourceType.JobLineItem)
+                .Select(l => (l.SourceEntityId, l.SourceEntityVersion)).ToArray(), ct);
 
         // If already issued and approved artifact exists, return that exact immutable artifact!
         if (doc.Status == "Issued" && doc.ApprovedWordArtifactId.HasValue)
@@ -535,6 +550,10 @@ public sealed class FinancialDocumentService : IFinancialDocumentService
     {
         var doc = await GetAsync(documentId, ct);
         _permissions.Require(ModuleForDocType(doc.DocumentType), AccessLevel.Read);
+        if (doc.Status == "Draft" && doc.DocumentType == FinancialDocumentType.Quote)
+            await ValidateQuoteSourcesAsync(doc.JobId, doc.Currency, doc.Lines
+                .Where(l => l.LineSourceType == FinancialLineSourceType.JobLineItem)
+                .Select(l => (l.SourceEntityId, l.SourceEntityVersion)).ToArray(), ct);
 
         // Spec: Do not silently regenerate an issued PDF on download!
         if (doc.Status == "Issued" && doc.ApprovedPdfArtifactId.HasValue)
@@ -577,8 +596,12 @@ public sealed class FinancialDocumentService : IFinancialDocumentService
         return MapArtifact(artifact);
     }
 
-    public async Task<FinancialDocumentDto> IssueAsync(Guid documentId, string concurrencyToken, Guid? leaseId, long? fencingVersion, CancellationToken ct = default)
+    public async Task<FinancialDocumentDto> IssueAsync(Guid documentId, string concurrencyToken, Guid? leaseId, long? fencingVersion, Guid? jobLeaseId = null, long? jobFencingVersion = null, CancellationToken ct = default)
     {
+        _permissions.Require(ModuleKeys.Jobs, AccessLevel.Read);
+        if (!leaseId.HasValue || !fencingVersion.HasValue)
+            throw new ConflictServiceException("An active document editing lock is required.", ErrorCodes.EditLockRequired);
+        await using var transaction = await _db.Database.BeginTransactionAsync(ct);
         var doc = await _db.FinancialDocuments
             .Include(d => d.Job).ThenInclude(j => j.Client)
             .Include(d => d.Lines)
@@ -597,6 +620,39 @@ public sealed class FinancialDocumentService : IFinancialDocumentService
         if (!string.Equals(doc.ConcurrencyToken, concurrencyToken, StringComparison.Ordinal))
         {
             throw new ConflictServiceException("This document changed since your last review. Reload and review before issuing.");
+        }
+
+        var sourceLines = doc.Lines.Where(l => !l.IsDeleted && l.LineSourceType == FinancialLineSourceType.JobLineItem).ToArray();
+        if (sourceLines.Length > 0)
+        {
+            _permissions.Require(ModuleKeys.Jobs, AccessLevel.Read);
+            _permissions.Require(ModuleKeys.JobLineItems, AccessLevel.Alter);
+            if (!jobLeaseId.HasValue || !jobFencingVersion.HasValue)
+                throw new ConflictServiceException("An active job editing lock is required.", ErrorCodes.EditLockRequired);
+            await _editLocks.EnsureActiveLeaseHeldAsync(LockableRecordType.Job, doc.JobId, jobLeaseId, jobFencingVersion, ct);
+            if (sourceLines.Any(l => !l.SourceEntityId.HasValue) ||
+                sourceLines.Select(l => l.SourceEntityId).Distinct().Count() != sourceLines.Length)
+                throw new ValidationServiceException("Each job item may appear only once and must identify its source.");
+
+            var itemIds = sourceLines.Select(l => l.SourceEntityId!.Value).ToArray();
+            var items = await _db.JobLineItems.Where(i => i.JobId == doc.JobId && itemIds.Contains(i.Id)).ToListAsync(ct);
+            if (items.Count != itemIds.Length)
+                throw new ValidationServiceException("A selected job item is unavailable or belongs to another job.");
+            if (items.Any(i => !string.Equals(i.Currency, doc.Currency, StringComparison.OrdinalIgnoreCase)))
+                throw new ValidationServiceException("All selected job items must use the document currency.");
+
+            if (doc.DocumentType == FinancialDocumentType.Quote)
+                await ValidateQuoteSourcesAsync(doc.JobId, doc.Currency,
+                    sourceLines.Select(l => (l.SourceEntityId, l.SourceEntityVersion)).ToArray(), ct);
+
+            foreach (var line in sourceLines)
+                _db.LineItemFinancialLinks.Add(new LineItemFinancialLinkEntity
+                {
+                    Id = _ids.NewId(),
+                    FinancialDocumentId = doc.Id,
+                    JobLineItemId = line.SourceEntityId!.Value,
+                    SourceEntityVersion = line.SourceEntityVersion ?? string.Empty
+                });
         }
 
         // Generate and bind immutable approved Word and PDF artifacts!
@@ -625,7 +681,158 @@ public sealed class FinancialDocumentService : IFinancialDocumentService
         });
 
         await _db.SaveChangesAsync(ct);
+        await _editLocks.EnsureActiveLeaseHeldAsync(ToLockRecordType(doc.DocumentType), doc.Id, leaseId, fencingVersion, ct);
+        if (sourceLines.Length > 0)
+            await _editLocks.EnsureActiveLeaseHeldAsync(LockableRecordType.Job, doc.JobId, jobLeaseId, jobFencingVersion, ct);
+        await transaction.CommitAsync(ct);
         return await GetAsync(doc.Id, ct);
+    }
+
+    private async Task ValidateQuoteSourcesAsync(Guid jobId, string currency, IReadOnlyList<(Guid? Id, string? Version)> sources, CancellationToken ct)
+    {
+        if (sources.Count == 0) return;
+        _permissions.Require(ModuleKeys.Jobs, AccessLevel.Read);
+        _permissions.Require(ModuleKeys.JobLineItems, AccessLevel.Read);
+        if (sources.Any(s => !s.Id.HasValue) || sources.Select(s => s.Id).Distinct().Count() != sources.Count)
+            throw new ValidationServiceException("Each job item may appear only once and must identify its source.");
+        var ids = sources.Select(s => s.Id!.Value).ToArray();
+        var items = await _db.JobLineItems.AsNoTracking().Where(i => i.JobId == jobId && ids.Contains(i.Id)).ToListAsync(ct);
+        if (items.Count != ids.Length)
+            throw new ValidationServiceException("A selected job item is unavailable or belongs to another job.");
+        if (items.Any(i => !string.Equals(i.Currency, currency, StringComparison.OrdinalIgnoreCase)))
+            throw new ValidationServiceException("All selected job items must use the document currency.");
+        if (sources.Any(s => !string.Equals(s.Version, items.Single(i => i.Id == s.Id).ConcurrencyToken, StringComparison.Ordinal)))
+            throw new ConflictServiceException("A selected item changed since this quote was prepared. Review it before continuing.");
+        if (await _db.LineItemQuoteSettings.AnyAsync(s => ids.Contains(s.JobLineItemId) && s.DoNotQuote, ct))
+            throw new ConflictServiceException("A selected item is marked not to quote. Review the quote.");
+        var quoted = await _db.LineItemFinancialLinks.AsNoTracking()
+            .Where(l => ids.Contains(l.JobLineItemId) && l.FinancialDocument.DocumentType == FinancialDocumentType.Quote && l.FinancialDocument.Status == "Issued")
+            .Select(l => new { l.JobLineItemId, l.SourceEntityVersion }).ToListAsync(ct);
+        if (sources.Any(s => quoted.Any(q => q.JobLineItemId == s.Id && q.SourceEntityVersion == s.Version)))
+            throw new ConflictServiceException("A selected item has already been quoted without changes.");
+    }
+
+    public async Task<FinancialDocumentDto> MarkPaidAsync(Guid documentId, MarkInvoicePaidRequest request, CancellationToken ct = default)
+    {
+        _permissions.Require(ModuleKeys.Jobs, AccessLevel.Read);
+        _permissions.Require(ModuleKeys.Invoices, AccessLevel.Alter);
+        if (!request.LeaseId.HasValue || !request.FencingVersion.HasValue)
+            throw new ConflictServiceException("An active invoice editing lock is required.", ErrorCodes.EditLockRequired);
+        await using var transaction = await _db.Database.BeginTransactionAsync(ct);
+        var doc = await _db.FinancialDocuments.Include(d => d.Paid).FirstOrDefaultAsync(d => d.Id == documentId, ct)
+            ?? throw new NotFoundServiceException("Invoice not found.");
+        await _editLocks.EnsureActiveLeaseHeldAsync(LockableRecordType.Invoice, doc.Id, request.LeaseId, request.FencingVersion, ct);
+        if (doc.DocumentType != FinancialDocumentType.Invoice || doc.Status != "Issued")
+            throw new ConflictServiceException("Only an issued invoice can be marked paid.");
+        if (!string.Equals(doc.ConcurrencyToken, request.ConcurrencyToken, StringComparison.Ordinal))
+            throw new ConflictServiceException("The invoice changed. Reload and review it.");
+        if (doc.Paid is not null)
+            throw new ConflictServiceException("This invoice is already marked paid.");
+
+        _db.InvoicePayments.Add(new InvoicePaidEntity { Id = _ids.NewId(), FinancialDocumentId = doc.Id, PaidAtUtc = _timeProvider.GetUtcNow() });
+        await _db.SaveChangesAsync(ct);
+        await _editLocks.EnsureActiveLeaseHeldAsync(LockableRecordType.Invoice, doc.Id, request.LeaseId, request.FencingVersion, ct);
+        await transaction.CommitAsync(ct);
+        return await GetAsync(doc.Id, ct);
+    }
+
+    public async Task<IReadOnlyList<LineItemFinancialStatusDto>> ListLineItemFinancialStatusAsync(Guid jobId, CancellationToken ct = default)
+    {
+        _permissions.Require(ModuleKeys.Jobs, AccessLevel.Read);
+        _permissions.Require(ModuleKeys.JobLineItems, AccessLevel.Read);
+        var canQuote = _permissions.Has(ModuleKeys.Quotes, AccessLevel.Read);
+        var canInvoice = _permissions.Has(ModuleKeys.Invoices, AccessLevel.Read);
+        if (!canQuote && !canInvoice)
+            throw new ForbiddenServiceException("You do not have permission to view quote or invoice status.");
+        if (!await _db.Jobs.AnyAsync(j => j.Id == jobId, ct))
+            throw new NotFoundServiceException("Job not found.");
+
+        var items = await _db.JobLineItems.AsNoTracking().Where(i => i.JobId == jobId).ToListAsync(ct);
+        var ids = items.Select(i => i.Id).ToArray();
+        var settings = canQuote
+            ? await _db.LineItemQuoteSettings.AsNoTracking().Where(s => ids.Contains(s.JobLineItemId)).ToListAsync(ct)
+            : [];
+        var links = await _db.LineItemFinancialLinks.AsNoTracking()
+            .Include(l => l.FinancialDocument).ThenInclude(d => d.Paid)
+            .Where(l => ids.Contains(l.JobLineItemId) && l.FinancialDocument.Status == "Issued" &&
+                ((canQuote && l.FinancialDocument.DocumentType == FinancialDocumentType.Quote) ||
+                 (canInvoice && l.FinancialDocument.DocumentType == FinancialDocumentType.Invoice)))
+            .ToListAsync(ct);
+        return items.Select(item =>
+        {
+            var setting = settings.FirstOrDefault(s => s.JobLineItemId == item.Id);
+            var quotes = links.Where(l => l.JobLineItemId == item.Id && l.FinancialDocument.DocumentType == FinancialDocumentType.Quote).ToArray();
+            var invoices = links.Where(l => l.JobLineItemId == item.Id && l.FinancialDocument.DocumentType == FinancialDocumentType.Invoice).ToArray();
+            return new LineItemFinancialStatusDto
+            {
+                JobLineItemId = item.Id,
+                DoNotQuote = canQuote ? setting?.DoNotQuote ?? false : null,
+                QuoteSettingsToken = canQuote ? setting?.ConcurrencyToken : null,
+                IsQuoted = canQuote ? quotes.Length != 0 : null,
+                IsRequoteable = canQuote ? quotes.Length != 0 && quotes.All(q => q.SourceEntityVersion != item.ConcurrencyToken) : null,
+                IsInvoiced = canInvoice ? invoices.Length != 0 : null,
+                IsInvoiceComplete = canInvoice ? invoices.Length != 0 && invoices.All(l => l.FinancialDocument.Paid is not null) : null
+            };
+        }).ToArray();
+    }
+
+    public async Task<LineItemFinancialStatusDto> SetLineItemQuoteExclusionAsync(Guid itemId, SetLineItemQuoteExclusionRequest request, CancellationToken ct = default)
+    {
+        _permissions.Require(ModuleKeys.Jobs, AccessLevel.Read);
+        _permissions.Require(ModuleKeys.JobLineItems, AccessLevel.Alter);
+        _permissions.Require(ModuleKeys.Quotes, AccessLevel.Alter);
+        if (!request.LeaseId.HasValue || !request.FencingVersion.HasValue)
+            throw new ConflictServiceException("An active job editing lock is required.", ErrorCodes.EditLockRequired);
+        await using var transaction = await _db.Database.BeginTransactionAsync(ct);
+        var item = await _db.JobLineItems.FirstOrDefaultAsync(i => i.Id == itemId && i.Job.DeletedAtUtc == null, ct)
+            ?? throw new NotFoundServiceException("Job line item not found.");
+        await _editLocks.EnsureActiveLeaseHeldAsync(LockableRecordType.Job, item.JobId, request.LeaseId, request.FencingVersion, ct);
+        var setting = await _db.LineItemQuoteSettings.FirstOrDefaultAsync(s => s.JobLineItemId == itemId, ct);
+        if (setting is null)
+        {
+            if (request.ConcurrencyToken is not null)
+                throw new ConflictServiceException("Quote settings changed. Reload and try again.");
+            setting = new LineItemQuoteSettingsEntity { Id = _ids.NewId(), JobLineItemId = itemId };
+            _db.LineItemQuoteSettings.Add(setting);
+        }
+        else if (!string.Equals(setting.ConcurrencyToken, request.ConcurrencyToken, StringComparison.Ordinal))
+            throw new ConflictServiceException("Quote settings changed. Reload and try again.");
+        setting.DoNotQuote = request.DoNotQuote;
+        await _db.SaveChangesAsync(ct);
+        await _editLocks.EnsureActiveLeaseHeldAsync(LockableRecordType.Job, item.JobId, request.LeaseId, request.FencingVersion, ct);
+        await transaction.CommitAsync(ct);
+        return (await ListLineItemFinancialStatusAsync(item.JobId, ct)).Single(s => s.JobLineItemId == itemId);
+    }
+
+    public async Task<IReadOnlyList<AuditEntryDto>> GetDocumentHistoryAsync(Guid documentId, CancellationToken ct = default)
+    {
+        _permissions.Require(ModuleKeys.Jobs, AccessLevel.Read);
+        var doc = await _db.FinancialDocuments.AsNoTracking().FirstOrDefaultAsync(d => d.Id == documentId, ct)
+            ?? throw new NotFoundServiceException("Financial document not found.");
+        _permissions.Require(ModuleForDocType(doc.DocumentType), AccessLevel.Read);
+        var lineIds = (await _db.FinancialDocumentLines.IgnoreQueryFilters().Where(l => l.FinancialDocumentId == documentId).Select(l => l.Id).ToListAsync(ct)).Select(id => id.ToString("D")).ToArray();
+        var adjustmentIds = (await _db.FinancialDocumentAdjustments.IgnoreQueryFilters().Where(l => l.FinancialDocumentId == documentId).Select(l => l.Id).ToListAsync(ct)).Select(id => id.ToString("D")).ToArray();
+        var snapshotIds = (await _db.FinancialDocumentSnapshots.IgnoreQueryFilters().Where(l => l.FinancialDocumentId == documentId).Select(l => l.Id).ToListAsync(ct)).Select(id => id.ToString("D")).ToArray();
+        var paidIds = (await _db.InvoicePayments.IgnoreQueryFilters().Where(l => l.FinancialDocumentId == documentId).Select(l => l.Id).ToListAsync(ct)).Select(id => id.ToString("D")).ToArray();
+        var linkIds = _permissions.Has(ModuleKeys.JobLineItems, AccessLevel.Read)
+            ? (await _db.LineItemFinancialLinks.IgnoreQueryFilters().Where(l => l.FinancialDocumentId == documentId).Select(l => l.Id).ToListAsync(ct)).Select(id => id.ToString("D")).ToArray()
+            : [];
+        var id = documentId.ToString("D");
+        return await _db.AuditEntries.AsNoTracking().Where(a =>
+                (a.EntityType == nameof(FinancialDocumentEntity) && a.EntityId == id) ||
+                (a.EntityType == nameof(FinancialDocumentLineEntity) && lineIds.Contains(a.EntityId)) ||
+                (a.EntityType == nameof(FinancialDocumentAdjustmentEntity) && adjustmentIds.Contains(a.EntityId)) ||
+                (a.EntityType == nameof(FinancialDocumentSnapshotEntity) && snapshotIds.Contains(a.EntityId)) ||
+                (a.EntityType == nameof(InvoicePaidEntity) && paidIds.Contains(a.EntityId)) ||
+                (a.EntityType == nameof(LineItemFinancialLinkEntity) && linkIds.Contains(a.EntityId)))
+            .OrderByDescending(a => a.OccurredAtUtc)
+            .Select(a => new AuditEntryDto
+            {
+                Id = a.Id, EntityType = a.EntityType, EntityId = a.EntityId, Operation = a.Operation,
+                OccurredAtUtc = a.OccurredAtUtc, ActorId = a.ActorId, ActorDisplayName = a.ActorDisplayName,
+                CorrelationId = a.CorrelationId, TransactionId = a.TransactionId, SchemaVersion = a.SchemaVersion,
+                BeforeJson = a.BeforeJson, AfterJson = a.AfterJson
+            }).ToListAsync(ct);
     }
 
     public async Task<IReadOnlyList<GeneratedArtifactDto>> ListArtifactsAsync(Guid jobId, ArtifactSourceType? sourceType = null, Guid? sourceId = null, CancellationToken ct = default)
@@ -1107,6 +1314,7 @@ public sealed class FinancialDocumentService : IFinancialDocumentService
         DocumentType = d.DocumentType,
         DocumentNumber = d.DocumentNumber,
         Status = d.Status,
+        IsPaid = d.Paid is not null,
         CalculationMode = d.CalculationMode,
         Currency = d.Currency,
         TaxBasisPoints = d.TaxBasisPoints,

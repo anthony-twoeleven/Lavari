@@ -42,6 +42,30 @@ public sealed class FinancialDocumentEntity : AuditableSoftDeletableEntity
     public List<FinancialDocumentLineEntity> Lines { get; set; } = [];
     public List<FinancialDocumentAdjustmentEntity> Adjustments { get; set; } = [];
     public List<FinancialDocumentSnapshotEntity> Snapshots { get; set; } = [];
+    public InvoicePaidEntity? Paid { get; set; }
+}
+
+public sealed class LineItemQuoteSettingsEntity : AuditableSoftDeletableEntity
+{
+    public Guid JobLineItemId { get; set; }
+    public JobLineItemEntity JobLineItem { get; set; } = null!;
+    public bool DoNotQuote { get; set; }
+}
+
+public sealed class LineItemFinancialLinkEntity : AuditableSoftDeletableEntity
+{
+    public Guid JobLineItemId { get; set; }
+    public JobLineItemEntity JobLineItem { get; set; } = null!;
+    public Guid FinancialDocumentId { get; set; }
+    public FinancialDocumentEntity FinancialDocument { get; set; } = null!;
+    public string SourceEntityVersion { get; set; } = string.Empty;
+}
+
+public sealed class InvoicePaidEntity : AuditableSoftDeletableEntity
+{
+    public Guid FinancialDocumentId { get; set; }
+    public FinancialDocumentEntity FinancialDocument { get; set; } = null!;
+    public DateTimeOffset PaidAtUtc { get; set; }
 }
 
 public sealed class FinancialDocumentLineEntity : AuditableSoftDeletableEntity
@@ -261,4 +285,45 @@ public sealed class AiSpendReservationEntity : AuditableSoftDeletableEntity
     public int? OutputTokens { get; set; }
     public int? ReasoningTokens { get; set; }
     public int? TotalTokens { get; set; }
+}
+
+public sealed class LineItemImageImportWorkEntity : AuditableSoftDeletableEntity
+{
+    public Guid JobLineItemId { get; set; }
+    public Guid JobId { get; set; }
+    public Guid ClientId { get; set; }
+    public Guid? ProductId { get; set; }
+    public Guid InitiatingUserId { get; set; }
+    public string CorrelationId { get; set; } = string.Empty;
+    public string LineItemTitle { get; set; } = string.Empty;
+    [ExcludeFromAudit]
+    public string SourceImageUrlsJson { get; set; } = "[]";
+    public string ImportedResultsJson { get; set; } = "[]";
+    public bool PrimaryImageLinked { get; set; }
+    public string State { get; set; } = "Queued"; // Queued, Processing, RetryPending, Completed, CompletedWithErrors, Failed, Cancelled
+    public int AttemptCount { get; set; }
+    public int MaxAttempts { get; set; } = 5;
+    public DateTimeOffset NextAttemptAtUtc { get; set; }
+    public DateTimeOffset? LeaseExpiresAtUtc { get; set; }
+    public string? WorkerClaimId { get; set; }
+    public string? LastErrorSummary { get; set; }
+}
+
+public sealed class SupplierProductImageImportWorkEntity : AuditableSoftDeletableEntity
+{
+    public Guid ProductId { get; set; }
+    public Guid InitiatingUserId { get; set; }
+    public string CorrelationId { get; set; } = string.Empty;
+    public string ProductTitle { get; set; } = string.Empty;
+    [ExcludeFromAudit]
+    public string SourceImageUrlsJson { get; set; } = "[]";
+    [ExcludeFromAudit]
+    public string ImportedResultsJson { get; set; } = "[]";
+    public string State { get; set; } = "Queued";
+    public int AttemptCount { get; set; }
+    public int MaxAttempts { get; set; } = 10;
+    public DateTimeOffset NextAttemptAtUtc { get; set; }
+    public DateTimeOffset? LeaseExpiresAtUtc { get; set; }
+    public string? WorkerClaimId { get; set; }
+    public string? LastErrorSummary { get; set; }
 }
