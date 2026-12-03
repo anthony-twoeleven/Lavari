@@ -124,8 +124,14 @@ internal sealed partial class GeminiAgentModelProvider : IAgentModelProvider
                 ? new
                 {
                     maxOutputTokens = request.MaxOutputTokens,
-                    responseMimeType = "application/json",
-                    responseJsonSchema = request.ResponseSchema.Value
+                    responseFormat = new
+                    {
+                        text = new
+                        {
+                            mimeType = "APPLICATION_JSON",
+                            schema = request.ResponseSchema.Value
+                        }
+                    }
                 }
                 : new
                 {

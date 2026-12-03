@@ -79,8 +79,11 @@ public sealed class GeminiAgentModelProviderTests
         {
             using var body = JsonDocument.Parse(await httpRequest.Content!.ReadAsStringAsync());
             var config = body.RootElement.GetProperty("generationConfig");
-            Assert.Equal("application/json", config.GetProperty("responseMimeType").GetString());
-            Assert.Equal("object", config.GetProperty("responseJsonSchema").GetProperty("type").GetString());
+            var responseFormat = config.GetProperty("responseFormat").GetProperty("text");
+            Assert.Equal("APPLICATION_JSON", responseFormat.GetProperty("mimeType").GetString());
+            Assert.Equal("object", responseFormat.GetProperty("schema").GetProperty("type").GetString());
+            Assert.False(config.TryGetProperty("responseMimeType", out _));
+            Assert.False(config.TryGetProperty("responseJsonSchema", out _));
             Assert.False(body.RootElement.TryGetProperty("tools", out _));
             return JsonResponse("""{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"{\"answer\":\"ok\"}"}]}}]}""");
         }));
