@@ -1001,14 +1001,18 @@ public sealed class BusinessWorkflowsTests : IDisposable
         await using var db = new LavariDbContext(options, _time, _actor, new TimeOrderedIdGenerator(_time));
         var migrator = db.GetService<IMigrator>();
         await migrator.MigrateAsync("20261201093027_AddLineItemProcurement");
+        // Seed historical data without the current audit writer, whose columns
+        // only exist after the latest migration.
+        await using var legacy = new DbContext(new DbContextOptionsBuilder()
+            .UseSqlite(_connection).UseModel(db.Model).Options);
         var client = new ClientEntity { Id = Guid.NewGuid(), Name = "Client" };
         var group = new JobGroupEntity { Id = Guid.NewGuid(), ClientId = client.Id, Name = "Group" };
         var job = new JobEntity { Id = Guid.NewGuid(), ClientId = client.Id, JobGroupId = group.Id, Name = "Job" };
         var otherJob = new JobEntity { Id = Guid.NewGuid(), ClientId = client.Id, JobGroupId = group.Id, Name = "Other" };
         var item = new JobLineItemEntity { Id = Guid.NewGuid(), JobId = job.Id, Title = "Chair" };
         var otherItem = new JobLineItemEntity { Id = Guid.NewGuid(), JobId = otherJob.Id, Title = "Other chair" };
-        db.AddRange(client, group, job, otherJob, item, otherItem);
-        await db.SaveChangesAsync();
+        legacy.AddRange(client, group, job, otherJob, item, otherItem);
+        await legacy.SaveChangesAsync();
         var issued = new FinancialDocumentEntity { Id = Guid.NewGuid(), JobId = job.Id, DocumentType = FinancialDocumentType.Quote, DocumentNumber = "LEGACY", Status = "Issued" };
         issued.Lines.Add(new FinancialDocumentLineEntity
         {
@@ -1020,8 +1024,8 @@ public sealed class BusinessWorkflowsTests : IDisposable
             Id = Guid.NewGuid(), LineSourceType = FinancialLineSourceType.JobLineItem,
             SourceEntityId = otherItem.Id, Title = otherItem.Title
         });
-        db.FinancialDocuments.Add(issued);
-        await db.SaveChangesAsync();
+        legacy.Add(issued);
+        await legacy.SaveChangesAsync();
         await migrator.MigrateAsync();
         db.ChangeTracker.Clear();
         var link = Assert.Single(await db.LineItemFinancialLinks.ToListAsync());
@@ -1112,6 +1116,8 @@ public sealed class BusinessWorkflowsTests : IDisposable
         var quoted = Assert.Single(await h.Finance.ListLineItemFinancialStatusAsync(job.Id));
         Assert.True(quoted.IsQuoted);
         Assert.False(quoted.IsRequoteable);
+        Assert.Equal(quoted, Assert.Single(await h.Finance.ListLineItemFinancialStatusAsync(job.Id, [item.Id, Guid.NewGuid()])));
+        Assert.Empty(await h.Finance.ListLineItemFinancialStatusAsync(job.Id, Array.Empty<Guid>()));
         Assert.True(await h.Db.LineItemFinancialLinks.AnyAsync(l => l.FinancialDocumentId == quote.Id && l.JobLineItemId == item.Id));
 
         item = await products.UpdateJobLineItemAsync(item.Id, new UpsertJobLineItemRequest

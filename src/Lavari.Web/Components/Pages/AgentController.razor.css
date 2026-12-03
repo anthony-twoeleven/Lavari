@@ -1,0 +1,2 @@
+.controller-entry { border-bottom:1px solid var(--md-sys-color-outline-variant); padding:.75rem 0; overflow-wrap:anywhere; }
+.controller-form { display:flex; flex-direction:column; gap:.75rem; margin-top:1rem; padding:1rem; border:1px solid var(--md-sys-color-outline-variant); border-radius:.75rem; }

@@ -570,7 +570,9 @@ public sealed class ProductAndLineItemService : IProductAndLineItemService
                 TransactionId = a.TransactionId,
                 SchemaVersion = a.SchemaVersion,
                 BeforeJson = a.BeforeJson,
-                AfterJson = a.AfterJson
+                AfterJson = a.AfterJson,
+                InitiatingUserId = a.InitiatingUserId,
+                AgentActionId = a.AgentActionId
             })
             .ToListAsync(ct);
     }
@@ -611,7 +613,7 @@ public sealed class ProductAndLineItemService : IProductAndLineItemService
         }
     }
 
-    private static void ValidateLineItemRequest(UpsertJobLineItemRequest request)
+    internal static void ValidateLineItemRequest(UpsertJobLineItemRequest request)
     {
         if (string.IsNullOrWhiteSpace(request.Title))
         {
@@ -792,14 +794,14 @@ public sealed class ProductAndLineItemService : IProductAndLineItemService
         };
     }
 
-    private static string? NormalizeSku(string? sku)
+    internal static string? NormalizeSku(string? sku)
         => string.IsNullOrWhiteSpace(sku) ? null : sku.Trim();
 
-    private static string? LegacySku(IReadOnlyList<ProductAttributeDto>? attributes)
+    internal static string? LegacySku(IReadOnlyList<ProductAttributeDto>? attributes)
         => attributes?.FirstOrDefault(attribute =>
             string.Equals(attribute.Key, "sku", StringComparison.OrdinalIgnoreCase))?.Value;
 
-    private static IReadOnlyList<ProductAttributeDto> WithoutLegacySku(
+    internal static IReadOnlyList<ProductAttributeDto> WithoutLegacySku(
         IReadOnlyList<ProductAttributeDto> attributes)
         => attributes.Where(attribute =>
             !string.Equals(attribute.Key, "sku", StringComparison.OrdinalIgnoreCase)).ToArray();

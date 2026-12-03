@@ -1,0 +1,95 @@
+@inject AppSessionState AppState
+@inject IFormattingService Formatting
+
+@switch (Block.Type)
+{
+    case "text":
+    case "error":
+        <p>@Block.Text</p>
+        break;
+    case "links":
+        @foreach (var link in Block.Links)
+        {
+            var href = LinkPath(link);
+            if (href is not null) { <div><a href="@href" rel="noopener noreferrer">@link.Label</a></div> }
+            else { <div>@link.Label</div> }
+        }
+        break;
+    case "entity_ref":
+        @EntityContent(Block.Entity)
+        break;
+    case "entity_list":
+        @foreach (var item in Block.Items) { @EntityContent(item.Entity) }
+        break;
+    case "key_value":
+        <dl>@foreach (var value in Block.Values) { <dt>@value.Label</dt><dd>@value.Value</dd> }</dl>
+        break;
+    case "clarification_form":
+        if (Block.FormKind == "create_job")
+        {
+            <AgentJobClarification OnSubmit="OnClarification" />
+        }
+        else { <p>This clarification is not supported. Please respond in the message field.</p> }
+        break;
+    case "action_plan":
+        if (Block.PlanId is Guid id) { <AgentPlan PlanId="id" OnChanged="OnPlanChanged" /> }
+        break;
+    default:
+        <p>Unsupported response content. Please ask the assistant to rephrase.</p>
+        break;
+}
+
+@code {
+    [Parameter, EditorRequired] public AgentBlockDto Block { get; set; } = default!;
+    [Parameter] public EventCallback<string> OnClarification { get; set; }
+    [Parameter] public EventCallback OnPlanChanged { get; set; }
+
+    private static string? LinkPath(AgentLinkDto link)
+    {
+        var entityPath = EntityPath(link.EntityType, link.EntityId, null);
+        if (entityPath is not null) return entityPath;
+        if (link.EntityId.HasValue)
+        {
+            var path = link.Url?.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            return link.EntityType == "job_line_item" && path is { Length: 2 } && path[0] == "jobs" && Guid.TryParse(path[1], out var jobId)
+                ? $"/jobs/{jobId}" : null;
+        }
+        return Uri.TryCreate(link.Url, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps && uri.UserInfo.Length == 0 && uri.IsDefaultPort
+            ? uri.AbsoluteUri : null;
+    }
+
+    private static string? EntityPath(string? type, Guid? id, AgentEntityDto? entity)
+    {
+        if (id is null) return null;
+        return type?.ToLowerInvariant() switch
+        {
+            "job" => $"/jobs/{id}",
+            "job_line_item" or "line_item" when entity?.LineItem is not null => $"/jobs/{entity.LineItem.JobId}",
+            "client" => "/clients",
+            "product" => "/products",
+            "supplier" => "/suppliers",
+            "image" => "/images",
+            _ => null
+        };
+    }
+
+    private RenderFragment EntityContent(AgentEntityDto? entity) => @<div class="agent-entity">
+        @if (entity is not null)
+        {
+            var href = EntityPath(entity.EntityType, entity.EntityId, entity);
+            @if (href is not null) { <a href="@href"><strong>@entity.Title</strong></a> }
+            else { <strong>@entity.Title</strong> }
+            @if (entity.Detail is not null) { <p>@entity.Detail</p> }
+            @if (entity.LineItem is { } line)
+            {
+                var image = line.ImageAssetId ?? line.ImageAssetIds.FirstOrDefault();
+                @if (image != Guid.Empty && AppState.Can(ModuleKeys.ImageLibrary, AccessLevel.Read))
+                {
+                    <img src="/api/images/@image/content?thumb=true" alt="@line.Title" width="72" height="72" />
+                }
+                <p>Quantity: @(line.QuantityMilli / 1000m) @line.Unit · Unit price: @Formatting.FormatMoney(new MoneyCents(line.UnitSellPriceCents, line.Currency))</p>
+            }
+        }
+        else { <span>Record details unavailable.</span> }
+    </div>;
+}

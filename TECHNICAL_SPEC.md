@@ -1362,7 +1362,7 @@ enabled configuration and credentials. Supplier extraction is invoked
 directly by its authorized API workflow; it does not depend on the scheduled
 work system. Configuration alone does not send requests.
 
-Before enabling chat grounded in application data, define and implement
+Chat grounded in application data requires
 permission-aware retrieval for each included database record, document and
 image. Recheck access at retrieval and response time; never expose protected
 content through search results, citations, links, conversation history or
@@ -1383,6 +1383,119 @@ the generator can be connected to the application.
 An internal job-draft generator can suggest bounded name, description and
 notes fields from approved text. It neither selects business records nor
 creates a job and is not connected to an application workflow.
+
+### Governed Gemini assistant
+
+The implemented assistant is separate from the internal text generators.
+`IAgentModelProvider` handles bounded Gemini function-call turns;
+`IAgentToolRegistry` supplies registered schemas and authorized application
+tools. This is an internal MCP-compatible tool registry, not an exposed
+JSON-RPC/Streamable HTTP MCP server. An external MCP transport, OAuth resource
+server and external-agent access remain separate, optional deployment work.
+There is no arbitrary tool invocation endpoint.
+
+Register `agent_assistant` and `agent_governance` explicitly. Conversations
+are private to their owner. Assistant Read permits questions; Alter permits
+approving/rejecting proposals; Delete permits hiding an inactive conversation.
+Governance Read permits the controller and appropriately authorized traces;
+Alter permits reviewed guidance and compensation; Delete permits soft
+deletion/restoration of guidance. These grants do not confer business grants.
+Provider execution also requires LLM Administration Read. Every tool and
+action intersects the current user's grants with the named
+`Agent Assistant Service` principal's bounded grants. Reject missing grants,
+unknown tools, service Full Access and service grants beyond its maximum.
+Recheck at retrieval, provider boundaries, response persistence and commit.
+
+Mount the FAB once in the authenticated layout. Keep context visible and
+optional, clear record context after navigation, and validate all supplied IDs
+and parent relationships on the server. Never send a raw page URL, browser
+session, credentials, unrestricted page markup or hidden record data.
+The explicit question overrides page context. Only approved, accessible
+records and reviewed knowledge are sent; answers are not proof of factual
+correctness. Show live cards alongside historical answer prose, which can
+become stale.
+
+The response contract is `{"schemaVersion":1,"blocks":[...]}` with ordered
+`text`, `links`, `entity_ref`, `entity_list`, `key_value`,
+`clarification_form` and `action_plan` blocks. Reject malformed JSON,
+duplicates, unknown properties/types, missing version, null entries and
+out-of-bound payloads. Entity references must be from authorized retrieval
+or history; links must be entity routes or verified HTTPS references.
+The model cannot supply hydrated entities, HTML, scripts, CSS, arbitrary
+component names or form schemas. Server hydration uses authoritative DTOs
+and current authorization. If any originally retrieved source becomes
+inaccessible, hide the entire saved answer and its plans, including prose
+which may quote uncited sources.
+
+Persist consent, an idempotent client request reference, model/configuration,
+source/module manifests, applied guidance versions, usage and a conservative
+UTC-day spend reservation. `Agent.SpendCurrency`, `Agent.DailyLimitCents`,
+`Agent.UserDailyLimitCents`, `Agent.UserDailyRequests` and
+`Agent.ReservationCents` must be valid positive policy values. Seed defaults
+only if absent, never overwrite administrator values. Reservations and
+request counts remain charged after cancellation, interruption or failure.
+These estimates are not a guarantee of actual Gemini billing; review
+model-specific worst-case pricing and provider/account controls before use.
+
+Use the single-host durable worker, independent of TickerQ. It claims queued
+runs with a five-minute execution fence; an expired uncertain run is failed,
+never automatically replayed. Persist cancellation and recheck the fence
+before tool work and after each provider response. Bound each run to 2-10
+model calls (default 6), four calls per response, three plans, 120 distinct
+sources and four previous completed turns. Guidance retrieval uses
+parameterized SQLite FTS5, at most four approved rules, module/job filtering
+and source-failure access rechecks. No provider request or production dummy
+adapter runs merely because configuration or a FAB exists.
+
+Implemented write proposals are CreateJob, TransferLineItem, AddLineItem,
+UpdateLineItem and UpdateProcurement. A plan expires after 15 minutes and
+contains its exact request, before snapshot, record versions and preview.
+Only a successfully completed run's plan can be approved. Obtain affected
+job leases in stable order through the fair queue; never steal an active
+lease or leave a stale queue request. Revalidate references, values,
+permissions, snapshot versions and fences within the business transaction.
+Create a destination job and its first lease atomically when needed.
+Commit business changes and their full audit history together, then invalidate
+shared cache scopes and send authorized minimal notifications.
+
+A partial transfer leaves a positive source quantity, conserves milli-unit
+quantity and stays within one client and currency. Copy job-specific
+identifiers, attributes, requirements, notes, integer-cent unit amounts and
+private image references deterministically. Optionally copy procurement
+indicators only. Never copy catalog data back over a job, procurement orders,
+receipts, payments, quote exclusions, financial links or issued snapshots.
+Adding/updating a line requires review of every field and old/new amounts;
+supplier fetching and caller-provided edit-lease hints are disallowed.
+Deleted procurement indicators must be restored through a separately reviewed
+authorized workflow, not recreated over their unique historical record.
+
+The controller exposes paginated runs/failures and bounded append-only step
+metadata with correlation, plan IDs and usage. Mutable agent records are
+audited. Business audit entries carry `InitiatingUserId` and `AgentActionId`
+alongside the named service actor and transaction ID. Prompts, captured
+context, provider responses and large request/snapshot payloads are excluded
+from ordinary audit snapshots; they remain protected conversation/plan data,
+not public diagnostic logs. Preserve history and do not physically purge
+records through the controller. Provider/model failures are explicit safe
+coded failures; there is no raw-text success fallback.
+
+Reversion requires a read-only compensation preview and explicit reason.
+Recheck after-action versions, dependencies, current permissions and leases
+when applying it. Restore original source fields or indicator values and
+soft-delete newly created records/associations only when safe. Detect later
+edits, added/removed indicators, image association drift and new financial or
+job dependencies; otherwise require manual review. Preserve original and
+compensating audits and record who approved/reverted. A failed approval
+rolls back all business mutations and separately records the failure.
+
+Guidance is inactive by default and versioned, with explicit reviewer/time,
+module and optional job scope. Failures and user rejection/reversion reasons
+can seed drafts. Referenced failure sources retain their access restrictions
+when guidance is listed or used. Staff can deactivate, soft-delete or restore
+guidance; restoration does not reactivate it. This is retrieval-based reviewed
+learning, not model retraining or autonomous policy/permission modification.
+Gmail changes, purchasing, timers, billing actions, arbitrary writes, uploaded
+document ingestion and AI image editing are not enabled as agent tools.
 
 Image edits require explicit consent to send the selected image, confirmation
 of rights, and current access to the source and all relevant associations.

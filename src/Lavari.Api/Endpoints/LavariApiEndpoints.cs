@@ -25,6 +25,7 @@ public static class LavariApiEndpoints
     public static IEndpointRouteBuilder MapLavariApi(this IEndpointRouteBuilder app)
     {
         app.MapHub<LavariHub>("/hubs/lavari");
+        app.MapLavariAgent();
 
         var api = app.MapGroup("/api");
 

@@ -125,9 +125,10 @@ does not use TickerQ. The providers resolve only when
 through a secret provider. The status endpoint reports readiness, and the
 supplier UI requires separate consent before selected content can be sent to
 Google. The transport applies a 30-second limit to the entire provider
-request, including reading its response. Chat over business
-data, job drafting and AI image editing are not yet implemented; they need
-separate permission-aware workflows and review, and image edits must retain
+request, including reading its response. The governed assistant below
+implements business-data chat and reviewed job/item proposals. AI image
+editing is not yet implemented; it needs a separate permission-aware workflow
+and review, and image edits must retain
 the original through the private image storage pipeline. The database has an
 audited source-image link for future derived assets, but no workflow creates
 or exposes AI edits yet. Image
@@ -167,6 +168,68 @@ actual Gemini billing. To enable Gemini locally, set
 `Lavari:Integrations:Gemini:Enabled` to `true` and store the API key with
 `dotnet user-secrets set "Lavari:Integrations:Gemini:ApiKey" "<key>" --project src\Lavari.Web`.
 
+## Gemini assistant and Agent Controller
+
+The authenticated global FAB opens a persistent chat on every business page.
+Its visible page/record context is optional, and a question can concern another
+job. Consent explicitly covers sending the question, authorized business
+context and reviewed knowledge to Google. Responses use validated JSON blocks
+for text, verified links, live item rows/cards, details, clarification forms
+and reviewed action plans. The model cannot render HTML or invent record data.
+Historical prose can be stale; cards are hydrated from current records.
+
+The assistant can propose creating a job, adding/updating a job item, changing
+procurement indicators, and transferring a partial quantity. For example,
+moving ten of twenty fake flowers to a new Job 2 creates the job and copied
+item atomically after approval, leaving ten on Job 1. It preserves item
+details and optionally procurement indicators, never orders, payments,
+receipts, quote exclusions or issued financial status.
+
+The **Agent Controller** shows runs, usage, correlation IDs, tool/action
+traces, failures and reviewed guidance. Approvals have 15-minute previews
+and enforce live permissions, concurrency and exclusive job edit leases.
+Revert first shows a compensation preview; it appends history rather than
+erasing it and refuses unsafe drift or later dependencies. Corrections and
+failures can become inactive guidance drafts which staff explicitly review
+and activate. The model cannot teach itself new permissions or policy.
+
+To configure locally:
+
+1. Apply normal startup migrations/seeding using a backed-up database.
+2. Enable `Lavari:Integrations:Gemini:Enabled`, configure the API key using
+   user secrets as above, and select a reviewed Gemini function-calling model
+   using `Lavari:Agent:Model`. No model is selected by default.
+3. Review the `Agent.*` application variables: defaults reserve AUD 1/run
+   against AUD 10/day globally, AUD 5/user/day and 30 requests/user/day.
+   Reservations remain charged after cancellation/failure. They are estimates,
+   **not a cap on Google's bill**; review model pricing and provider controls.
+4. Explicitly grant staff `agent_assistant` and LLM Administration Read,
+   plus each required business module. Assistant Read enables chat; Alter
+   enables plan approval/rejection. Grant `agent_governance` separately for
+   controller Read, reviewed guidance/reversion Alter and guidance Delete.
+   Reverts also need Assistant Alter and the appropriate underlying
+   Alter/Delete grants. Ordinary roles do not acquire these grants silently.
+5. Set `Lavari:Agent:Enabled` to `true` and restart the host to start its
+   bounded, single-host durable worker. It does not depend on TickerQ.
+
+The additive seed creates a bounded named service role, not Full Access;
+current user and service grants are intersected for every operation. Keys,
+prompts and provider payloads are not written to diagnostic/audit snapshots.
+Conversation and plan payloads are private database data and still need
+deployment backup, access and retention controls. Hiding a conversation or
+guidance soft-deletes it; it does not erase history.
+
+The tool registry has MCP-compatible definitions at `/api/agent/tools`, but
+there is **no external MCP transport or arbitrary tool-execution endpoint**.
+Gmail mutations, purchasing, billing, timers, document ingestion and AI image
+editing are deliberately not agent tools.
+
+Focused verification (fake model, real temporary SQLite, no Google calls):
+
+```powershell
+dotnet test tests\Lavari.IntegrationTests\Lavari.IntegrationTests.csproj --filter "FullyQualifiedName~AgentWorkflowTests|FullyQualifiedName~AgentToolRegistryTests|FullyQualifiedName~GeminiAgentModelProviderTests|FullyQualifiedName~AgentPageContextStateTests"
+```
+
 ## Performance benchmarks
 
 Run the full suite in Release to measure execution time and managed allocations:
@@ -187,6 +250,18 @@ in-memory SQLite. A short in-process .NET 11 run on a Ryzen 9 8945H measured
 about 100 ms before and 13 ms after adding image-reference indexes at 1,000
 images; the indexed run allocated about 562 KB per request. These are local
 measurements, not a VPS capacity estimate.
+
+The assistant read benchmark measures real permission-aware chat-item
+hydration with 100 and 1,000 sibling items. It does not call Gemini or change
+the computer's power plan. Run it in-process with the pinned stable runner:
+
+```powershell
+dotnet run --project tests\Lavari.Benchmarks\Lavari.Benchmarks.csproj -c Release -- --filter '*AgentReadBenchmarks*' --inProcess --warmupCount 1 --iterationCount 3
+```
+
+A short local .NET 11 run measured about 0.43 ms and 117 KB allocated per
+hydration at 1,000 items after removing whole-job materialization. This is a
+small synthetic sample, not a latency guarantee or whole-host VPS estimate.
 
 ## Design documents
 

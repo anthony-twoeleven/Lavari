@@ -1,0 +1,262 @@
+@page "/agent-controller"
+@inject LavariBrowserApiClient Api
+@inject AppSessionState AppState
+@inject IFormattingService Formatting
+@inject NavigationManager Nav
+
+<NavigationLock ConfirmExternalNavigation="@IsDirty" OnBeforeInternalNavigation="BeforeNavigationAsync" />
+
+<h1 class="lv-page-title">Agent Controller</h1>
+@if (!AppState.Can(ModuleKeys.AgentGovernance, AccessLevel.Read))
+{
+    <p>You do not have permission to view the Agent Controller.</p>
+}
+else
+{
+    <LvErrorBanner Error="_error" />
+    <div class="lv-tabs">
+        <LvButton Variant="@(_tab == "runs" ? "filled" : "outlined")" Small="true" OnClick='() => SwitchAsync("runs")'>Runs and traces</LvButton>
+        <LvButton Variant="@(_tab == "failures" ? "filled" : "outlined")" Small="true" OnClick='() => SwitchAsync("failures")'>Failures</LvButton>
+        <LvButton Variant="@(_tab == "guidance" ? "filled" : "outlined")" Small="true" OnClick='() => SwitchAsync("guidance")'>Guidance</LvButton>
+    </div>
+    @if (_tab == "runs")
+    {
+        <LvCard Title="Runs">
+            <div class="lv-row">
+                <LvButton Small="true" Variant="outlined" Disabled="@(_loading || _runPage <= 1)" OnClick="() => LoadRunsAsync(_runPage - 1)">Previous</LvButton>
+                <span>Page @_runPage</span>
+                <LvButton Small="true" Variant="outlined" Disabled="@(_loading || _runs.Count == 0)" OnClick="() => LoadRunsAsync(_runPage + 1)">Next</LvButton>
+                <LvButton Small="true" Variant="tonal" Loading="_loading" OnClick="() => LoadRunsAsync(_runPage)">Refresh</LvButton>
+            </div>
+            @foreach (var run in _runs)
+            {
+                <div class="controller-entry">
+                    <strong>@run.State</strong> · @Formatting.FormatDateTime(run.CreatedAtUtc, "Etc/UTC").JobLocalFormatted UTC
+                    <p>@run.Question</p>
+                    <small>Model: @run.Model · Tokens: @run.InputTokens / @run.OutputTokens · Reserved: @Formatting.FormatMoney(new MoneyCents(run.ReservedCents, run.Currency)) · Ref: @run.CorrelationId</small>
+                    <div><LvButton Small="true" Variant="outlined" Disabled="_loading" OnClick="() => LoadTraceAsync(run.Id)">View trace</LvButton></div>
+                    @if (_traceRun == run.Id)
+                    {
+                        @foreach (var trace in _traces)
+                        {
+                            <p><strong>@trace.Kind · @trace.Name</strong> — @trace.Outcome <small>@trace.ErrorCode · Ref: @trace.CorrelationId · @Formatting.FormatDateTime(trace.OccurredAtUtc, "Etc/UTC").JobLocalFormatted UTC</small></p>
+                        }
+                        @if (_traces.Count == 0 && !_loading && _error is null) { <p>No trace entries.</p> }
+                    }
+                </div>
+            }
+        </LvCard>
+    }
+    else if (_tab == "failures")
+    {
+        <LvCard Title="Failure inbox">
+            <div class="lv-row">
+                <LvButton Small="true" Variant="outlined" Disabled="@(_loading || _failurePage <= 1)" OnClick="() => LoadFailuresAsync(_failurePage - 1)">Previous</LvButton>
+                <span>Page @_failurePage</span>
+                <LvButton Small="true" Variant="outlined" Disabled="@(_loading || _failures.Count == 0)" OnClick="() => LoadFailuresAsync(_failurePage + 1)">Next</LvButton>
+                <LvButton Small="true" Variant="tonal" Loading="_loading" OnClick="() => LoadFailuresAsync(_failurePage)">Refresh</LvButton>
+            </div>
+            @foreach (var failure in _failures)
+            {
+                <div class="controller-entry">
+                    <strong>@failure.Category · @failure.State</strong>
+                    <p>@failure.Message</p><small>Run: @failure.RunId</small>
+                    @if (AppState.Can(ModuleKeys.AgentGovernance, AccessLevel.Alter))
+                    {
+                        <div><LvButton Small="true" Variant="outlined" Disabled="_loading" OnClick="() => DraftFromFailureAsync(failure)">Draft guidance</LvButton></div>
+                    }
+                </div>
+            }
+        </LvCard>
+    }
+    else
+    {
+        <LvCard Title="Guidance" Subtitle="Review instructions and scope carefully before activating them.">
+            <div class="lv-row">
+                @if (AppState.Can(ModuleKeys.AgentGovernance, AccessLevel.Delete))
+                {
+                    <label><input type="checkbox" checked="@_includeDeleted" @onchange="ToggleDeletedAsync" /> Include deleted</label>
+                }
+                <LvButton Small="true" Variant="tonal" Loading="_loading" OnClick="LoadGuidanceAsync">Refresh</LvButton>
+                @if (AppState.Can(ModuleKeys.AgentGovernance, AccessLevel.Alter))
+                {
+                    <LvButton Small="true" Disabled="@(_loading || IsDirty)" OnClick="NewGuidance">New guidance</LvButton>
+                }
+            </div>
+            @foreach (var guidance in _guidance)
+            {
+                <div class="controller-entry">
+                    <strong>@guidance.Title</strong> · @guidance.ModuleKey · @(guidance.IsDeleted ? "Deleted" : guidance.IsActive ? "Active" : "Inactive")
+                    <p>@guidance.Instruction</p>
+                    <div class="lv-row">
+                        <LvButton Small="true" Variant="outlined" Disabled="@(_loading || IsDirty || !AppState.Can(ModuleKeys.AgentGovernance, AccessLevel.Alter) || guidance.IsDeleted)" OnClick="() => EditGuidance(guidance)">Edit</LvButton>
+                        @if (AppState.Can(ModuleKeys.AgentGovernance, AccessLevel.Delete))
+                        {
+                            <LvButton Small="true" Variant="outlined" Disabled="@(_loading || IsDirty)" OnClick="() => RequestLifecycle(guidance)">@(guidance.IsDeleted ? "Restore" : "Delete")</LvButton>
+                        }
+                    </div>
+                </div>
+            }
+            @if (_lifecycle is not null)
+            {
+                <div role="alert">
+                    <p>@(_lifecycle.IsDeleted ? "Restore" : "Delete") @_lifecycle.Title?</p>
+                    <LvButton Small="true" Disabled="_loading" OnClick="ChangeLifecycleAsync">Confirm</LvButton>
+                    <LvButton Small="true" Variant="outlined" OnClick="() => _lifecycle = null">Cancel</LvButton>
+                </div>
+            }
+            @if (_editing)
+            {
+                <div class="controller-form">
+                    <h2>@(_editId.HasValue ? "Edit guidance" : "New guidance")</h2>
+                    @if (_sourceFailure.HasValue) { <p>Draft from failure @_sourceFailure. Review before saving or activating.</p> }
+                    <LvTextField Label="Title" Required="true" MaxLength="200" Value="@_title" ValueChanged="v => _title = v ?? string.Empty" Disabled="_loading" />
+                    <LvTextField Label="Instruction" Required="true" MaxLength="4000" Multiline="true" Value="@_instruction" ValueChanged="v => _instruction = v ?? string.Empty" Disabled="_loading" />
+                    <label for="guidance-module">Module scope</label>
+                    <select id="guidance-module" class="lv-select" @bind="_module" disabled="@_loading">
+                        <option value="">Select a registered module</option>
+                        @foreach (var module in _modules.Where(IsSupportedModule)) { <option value="@module.Key">@module.DisplayName</option> }
+                    </select>
+                    <label for="guidance-job">Job ID (optional)</label>
+                    <input id="guidance-job" class="lv-input" @bind="_job" @bind:event="oninput" disabled="@(_loading || !AppState.Can(ModuleKeys.Jobs, AccessLevel.Read))" />
+                    @if (!string.IsNullOrWhiteSpace(_job) && !Guid.TryParse(_job, out _)) { <small role="alert">Enter a valid job ID or leave this blank.</small> }
+                    <label><input type="checkbox" @bind="_active" disabled="@_loading" /> Active (only after review)</label>
+                    <div class="lv-row">
+                        <LvButton Loading="_loading" Disabled="@(!IsDirty || !IsValid || !AppState.Can(ModuleKeys.AgentGovernance, AccessLevel.Alter))" OnClick="SaveGuidanceAsync">Save guidance</LvButton>
+                        <LvButton Variant="outlined" Disabled="_loading" OnClick="RequestCancelEdit">Cancel</LvButton>
+                    </div>
+                    @if (_confirmDiscard)
+                    {
+                        <div role="alert">Discard unsaved guidance?
+                            <LvButton Small="true" Variant="danger" OnClick="DiscardEdit">Discard</LvButton>
+                            <LvButton Small="true" Variant="outlined" OnClick="KeepEditing">Keep editing</LvButton>
+                        </div>
+                    }
+                </div>
+            }
+        </LvCard>
+    }
+}
+
+@code {
+    private string _tab = "runs";
+    private ApiErrorResponse? _error;
+    private bool _loading, _includeDeleted, _editing, _active, _confirmDiscard;
+    private int _runPage = 1, _failurePage = 1;
+    private List<AgentRunDto> _runs = [];
+    private List<AgentFailureDto> _failures = [];
+    private List<AgentTraceDto> _traces = [];
+    private List<AgentGuidanceDto> _guidance = [];
+    private List<ModuleInfoDto> _modules = [];
+    private Guid? _traceRun, _editId, _sourceFailure;
+    private AgentGuidanceDto? _lifecycle;
+    private string _title = "", _instruction = "", _module = "", _job = "";
+    private string? _version;
+    private string? _pendingNavigation;
+    private (string Title, string Instruction, string Module, string Job, bool Active) _baseline;
+    private bool IsDirty => _editing && (_title, _instruction, _module, _job, _active) != _baseline;
+    private bool IsValid => !string.IsNullOrWhiteSpace(_title) && _title.Length <= 200 && !string.IsNullOrWhiteSpace(_instruction) && _instruction.Length <= 4000 && _modules.Any(m => m.Key == _module && IsSupportedModule(m)) && (string.IsNullOrWhiteSpace(_job) || (AppState.Can(ModuleKeys.Jobs, AccessLevel.Read) && Guid.TryParse(_job, out _)));
+    private bool IsSupportedModule(ModuleInfoDto module) =>
+        module.Key is not (ModuleKeys.RolesAndPermissions or ModuleKeys.Users or ModuleKeys.ApplicationVariables or ModuleKeys.OperationalErrors) &&
+        AppState.Can(module.Key, AccessLevel.Read);
+    private static ApiErrorResponse TransportError() => new() { Code = "AGENT-TRANSPORT", Message = "The controller request could not be completed.", PossibleCause = "Check your connection and permissions and retry.", CorrelationId = "Unavailable" };
+
+    protected override Task OnInitializedAsync() => AppState.Can(ModuleKeys.AgentGovernance, AccessLevel.Read) ? LoadRunsAsync(1) : Task.CompletedTask;
+    private async Task SwitchAsync(string tab)
+    {
+        if (IsDirty) { _confirmDiscard = true; return; }
+        _editing = false; _tab = tab; _error = null;
+        if (tab == "runs") await LoadRunsAsync(_runPage);
+        else if (tab == "failures") await LoadFailuresAsync(_failurePage);
+        else { await LoadModulesAsync(); if (_error is null) await LoadGuidanceAsync(); }
+    }
+    private async Task LoadRunsAsync(int page)
+    {
+        _loading = true; _error = null;
+        try { var r = await Api.GetAsync<List<AgentRunDto>>($"/api/agent/controller/runs?page={page}"); if (r.IsSuccess && r.Data is not null) { _runs = r.Data; _runPage = page; _traceRun = null; } else _error = r.Error ?? TransportError(); }
+        catch (Exception) { _error = TransportError(); }
+        finally { _loading = false; }
+    }
+    private async Task LoadTraceAsync(Guid id)
+    {
+        _loading = true; _error = null; _traceRun = id; _traces = [];
+        try { var r = await Api.GetAsync<List<AgentTraceDto>>($"/api/agent/controller/runs/{id}/trace"); if (r.IsSuccess && r.Data is not null) _traces = r.Data; else _error = r.Error ?? TransportError(); }
+        catch (Exception) { _error = TransportError(); }
+        finally { _loading = false; }
+    }
+    private async Task LoadFailuresAsync(int page)
+    {
+        _loading = true; _error = null;
+        try { var r = await Api.GetAsync<List<AgentFailureDto>>($"/api/agent/controller/failures?page={page}"); if (r.IsSuccess && r.Data is not null) { _failures = r.Data; _failurePage = page; } else _error = r.Error ?? TransportError(); }
+        catch (Exception) { _error = TransportError(); }
+        finally { _loading = false; }
+    }
+    private async Task LoadModulesAsync()
+    {
+        try { var r = await Api.GetAsync<List<ModuleInfoDto>>("/api/auth/modules"); if (r.IsSuccess && r.Data is not null) _modules = r.Data; else _error = r.Error ?? TransportError(); }
+        catch (Exception) { _error = TransportError(); }
+    }
+    private async Task LoadGuidanceAsync()
+    {
+        _loading = true; _error = null;
+        try { var r = await Api.GetAsync<List<AgentGuidanceDto>>($"/api/agent/controller/guidance?includeDeleted={(_includeDeleted && AppState.Can(ModuleKeys.AgentGovernance, AccessLevel.Delete) ? "true" : "false")}"); if (r.IsSuccess && r.Data is not null) _guidance = r.Data; else _error = r.Error ?? TransportError(); }
+        catch (Exception) { _error = TransportError(); }
+        finally { _loading = false; }
+    }
+    private async Task ToggleDeletedAsync(ChangeEventArgs args) { _includeDeleted = args.Value is true && AppState.Can(ModuleKeys.AgentGovernance, AccessLevel.Delete); await LoadGuidanceAsync(); }
+    private void NewGuidance()
+    {
+        _editing = true; _editId = null; _version = null; _sourceFailure = null; _title = ""; _instruction = ""; _module = ""; _job = ""; _active = false; SetBaseline();
+    }
+    private async Task DraftFromFailureAsync(AgentFailureDto failure)
+    {
+        if (IsDirty || !AppState.Can(ModuleKeys.AgentGovernance, AccessLevel.Alter)) return;
+        _tab = "guidance"; _error = null; await LoadModulesAsync(); if (_error is not null) return; await LoadGuidanceAsync(); if (_error is not null) return; NewGuidance(); _sourceFailure = failure.Id; _title = $"Review: {failure.Category}"; _instruction = "";
+    }
+    private void EditGuidance(AgentGuidanceDto g)
+    {
+        _editing = true; _editId = g.Id; _version = g.ConcurrencyToken; _sourceFailure = null; _title = g.Title; _instruction = g.Instruction; _module = g.ModuleKey; _job = g.JobId?.ToString() ?? ""; _active = g.IsActive; SetBaseline();
+    }
+    private void SetBaseline() => _baseline = (_title, _instruction, _module, _job, _active);
+    private void RequestCancelEdit() { if (IsDirty) _confirmDiscard = true; else DiscardEdit(); }
+    private void KeepEditing() { _confirmDiscard = false; _pendingNavigation = null; }
+    private void DiscardEdit()
+    {
+        _editing = false; _confirmDiscard = false;
+        if (_pendingNavigation is not null) { var target = _pendingNavigation; _pendingNavigation = null; Nav.NavigateTo(target); }
+    }
+    private void BeforeNavigationAsync(LocationChangingContext context)
+    {
+        if (!IsDirty && !_loading) return;
+        context.PreventNavigation();
+        if (IsDirty) { _pendingNavigation = context.TargetLocation; _confirmDiscard = true; }
+    }
+    private async Task SaveGuidanceAsync()
+    {
+        if (_loading || !IsDirty || !IsValid || !AppState.Can(ModuleKeys.AgentGovernance, AccessLevel.Alter)) return;
+        _loading = true; _error = null;
+        try
+        {
+            var request = new AgentGuidanceRequest { Title = _title.Trim(), Instruction = _instruction.Trim(), ModuleKey = _module, JobId = Guid.TryParse(_job, out var job) ? job : null, IsActive = _active, ConcurrencyToken = _version, SourceFailureId = _sourceFailure };
+            var r = _editId.HasValue ? await Api.PutAsync<AgentGuidanceDto>($"/api/agent/controller/guidance/{_editId}", request) : await Api.PostAsync<AgentGuidanceDto>("/api/agent/controller/guidance", request);
+            if (r.IsSuccess && r.Data is not null) { _editing = false; await LoadGuidanceAsync(); }
+            else _error = r.Error ?? TransportError();
+        }
+        catch (Exception) { _error = TransportError(); }
+        finally { _loading = false; }
+    }
+    private void RequestLifecycle(AgentGuidanceDto guidance) => _lifecycle = guidance;
+    private async Task ChangeLifecycleAsync()
+    {
+        if (_lifecycle is null || _loading || !AppState.Can(ModuleKeys.AgentGovernance, AccessLevel.Delete)) return;
+        _loading = true; _error = null;
+        try
+        {
+            var action = _lifecycle.IsDeleted ? "restore" : "delete";
+            var r = await Api.PostAsync<object?>($"/api/agent/controller/guidance/{_lifecycle.Id}/{action}", new AgentVersionRequest { ConcurrencyToken = _lifecycle.ConcurrencyToken });
+            if (r.IsSuccess) { _lifecycle = null; await LoadGuidanceAsync(); } else _error = r.Error ?? TransportError();
+        }
+        catch (Exception) { _error = TransportError(); }
+        finally { _loading = false; }
+    }
+}

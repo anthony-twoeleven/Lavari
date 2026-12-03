@@ -42,6 +42,8 @@ public sealed class AuditEntryEntity : IAppendOnlyEntity
     public int SchemaVersion { get; set; } = 1;
     public string? BeforeJson { get; set; }
     public string? AfterJson { get; set; }
+    public Guid? InitiatingUserId { get; set; }
+    public Guid? AgentActionId { get; set; }
 }
 
 public sealed class OperationalErrorOccurrenceEntity : IAppendOnlyEntity

@@ -686,7 +686,9 @@ public sealed class AdminService : IAdminService
                 TransactionId = x.TransactionId,
                 SchemaVersion = x.SchemaVersion,
                 BeforeJson = x.BeforeJson,
-                AfterJson = x.AfterJson
+                AfterJson = x.AfterJson,
+                InitiatingUserId = x.InitiatingUserId,
+                AgentActionId = x.AgentActionId
             })
             .ToListAsync(ct);
 

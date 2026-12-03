@@ -1,6 +1,7 @@
 @page "/clients"
 @inject LavariBrowserApiClient Api
 @inject AppSessionState AppState
+@inject AgentPageContextState AgentContext
 
 <div class="lv-row" style="justify-content:space-between">
     <h1 class="lv-page-title">Clients, Job Groups &amp; Jobs</h1>
@@ -191,7 +192,14 @@
     private string? _jobPo;
     private string? _jobDesc;
 
-    protected override Task OnInitializedAsync() => LoadAsync();
+    private long _agentContextGeneration;
+    protected override async Task OnInitializedAsync()
+    {
+        await Task.Yield();
+        if (AgentContext.Current.PageKind != "Clients") return;
+        _agentContextGeneration = AgentContext.Generation;
+        await LoadAsync();
+    }
 
     private async Task LoadAsync()
     {
@@ -218,6 +226,8 @@
     private async Task SelectClientAsync(ClientDto client)
     {
         _selectedClient = client;
+        if (AppState.Can(ModuleKeys.Clients, AccessLevel.Read))
+            AgentContext.Publish(_agentContextGeneration, new AgentPageContextDto { PageKind = "Clients", ClientId = client.Id });
         var gResp = await Api.GetAsync<List<JobGroupDto>>($"/api/job-groups?clientId={client.Id}");
         _groups = gResp.Data ?? [];
         var jResp = await Api.GetAsync<PagedResult<JobDto>>($"/api/jobs?clientId={client.Id}&page=1&pageSize=100");

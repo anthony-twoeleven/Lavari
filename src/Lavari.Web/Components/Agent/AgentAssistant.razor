@@ -1,0 +1,257 @@
+@implements IDisposable
+@inject LavariBrowserApiClient Api
+@inject AppSessionState AppState
+@inject AgentPageContextState PageContext
+
+<LvFab Label="Open AI assistant" OnClick="OpenAsync">✦ Assistant</LvFab>
+<LvDialog Open="_open" Title="AI Assistant" OnClose="Close">
+    <ChildContent>
+        <div class="agent-panel">
+            <LvErrorBanner Error="_error" />
+            <div class="agent-toolbar">
+                <label for="agent-conversation">Conversation</label>
+                <select id="agent-conversation" class="lv-select" value="@_conversation?.Id" disabled="@(_busy || _pending is not null)" @onchange="SelectConversationAsync">
+                    <option value="">Select a conversation</option>
+                    @foreach (var conversation in _conversations)
+                    {
+                        <option value="@conversation.Id">@conversation.Title</option>
+                    }
+                </select>
+                <LvButton Small="true" Disabled="@(_busy || _pending is not null || !AppState.Can(ModuleKeys.AgentAssistant, AccessLevel.Read))" OnClick="CreateAsync">New</LvButton>
+                <LvButton Small="true" Variant="outlined" Disabled="@(_busy || _conversation is null)" OnClick="ReloadAsync">Refresh</LvButton>
+                @if (_conversation is not null && AppState.Can(ModuleKeys.AgentAssistant, AccessLevel.Delete))
+                {
+                    <LvButton Small="true" Variant="outlined" Disabled="@(_busy || _pending is not null)" OnClick="() => _confirmDelete = true">Delete</LvButton>
+                }
+            </div>
+            @if (_confirmDelete && _conversation is not null)
+            {
+                <div role="alert">Delete this conversation?
+                    <LvButton Small="true" Variant="danger" Disabled="_busy" OnClick="DeleteAsync">Confirm delete</LvButton>
+                    <LvButton Small="true" Variant="outlined" OnClick="() => _confirmDelete = false">Keep</LvButton>
+                </div>
+            }
+            <div class="agent-history" aria-live="polite">
+                @if (_conversation is not null)
+                {
+                    @foreach (var run in _conversation.Runs)
+                    {
+                        <section class="agent-run" @key="run.Id">
+                            <strong>You</strong><p>@run.Question</p>
+                            <strong>Assistant · @run.State</strong>
+                            @if (!string.IsNullOrWhiteSpace(run.ErrorMessage))
+                            {
+                                <p role="alert">@run.ErrorMessage <small>@run.ErrorCode · Ref: @run.CorrelationId</small></p>
+                            }
+                            @if (run.Response is not null)
+                            {
+                                @foreach (var block in run.Response.Blocks)
+                                {
+                                    <AgentBlock Block="block" OnClarification="UseClarification" OnPlanChanged="ReloadAsync" />
+                                }
+                            }
+                            @if (IsActive(run) && AppState.Can(ModuleKeys.AgentAssistant, AccessLevel.Read))
+                            {
+                                <LvButton Variant="outlined" Small="true" Disabled="_busy" OnClick="() => CancelRunAsync(run.Id)">Cancel run</LvButton>
+                            }
+                        </section>
+                    }
+                }
+            </div>
+            <label for="agent-question">Message</label>
+            <textarea @ref="_questionElement" id="agent-question" class="lv-input" rows="3" maxlength="4000" @bind="_question" @bind:event="oninput" disabled="@(_busy || _pending is not null)"></textarea>
+            <label><input type="checkbox" @bind="_useContext" disabled="@(_busy || _pending is not null)" /> Use current page <span class="lv-badge">@PageContext.Current.PageKind</span></label>
+            <label><input type="checkbox" @bind="_consent" disabled="@(_busy || _pending is not null)" /> I consent to send this message and selected context to the configured AI provider.</label>
+            @if (_pending is not null)
+            {
+                <p @ref="_retryNotice" tabindex="-1">The previous submission may have reached the server. Retry uses the same request and frozen context: @(_pending.PageContext?.PageKind ?? "none").</p>
+                <div class="agent-toolbar">
+                    <LvButton Disabled="_busy" OnClick="SendPendingAsync">Retry submission</LvButton>
+                    <LvButton Variant="outlined" Disabled="_busy" OnClick="DiscardPending">Discard retry</LvButton>
+                </div>
+            }
+            else
+            {
+                <LvButton Loading="_busy" Disabled="@(_conversation is null || _conversation.Runs.Any(IsActive) || !_consent || string.IsNullOrWhiteSpace(_question) || _question.Length > 4000 || !AppState.Can(ModuleKeys.AgentAssistant, AccessLevel.Read))" OnClick="SubmitAsync">Send</LvButton>
+            }
+        </div>
+    </ChildContent>
+</LvDialog>
+
+@code {
+    private readonly CancellationTokenSource _stop = new();
+    private List<AgentConversationDto> _conversations = [];
+    private AgentConversationDto? _conversation;
+    private AgentMessageRequest? _pending;
+    private Guid _pendingConversation;
+    private ApiErrorResponse? _error;
+    private bool _open, _busy, _confirmDelete, _useContext = true, _consent;
+    private string _question = string.Empty;
+    private bool _disposed;
+    private bool _focusRetry, _focusQuestion;
+    private ElementReference _questionElement, _retryNotice;
+
+    protected override void OnInitialized() => PageContext.Changed += ContextChanged;
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_open) return;
+        try
+        {
+            if (_focusRetry && _pending is not null) { _focusRetry = false; await _retryNotice.FocusAsync(); }
+            else if (_focusQuestion && _pending is null) { _focusQuestion = false; await _questionElement.FocusAsync(); }
+        }
+        catch (Microsoft.JSInterop.JSDisconnectedException) { }
+    }
+    private void ContextChanged() => _ = InvokeAsync(StateHasChanged);
+    private static bool IsActive(AgentRunDto run) => run.State.Equals("queued", StringComparison.OrdinalIgnoreCase) || run.State.Equals("pending", StringComparison.OrdinalIgnoreCase) || run.State.Equals("running", StringComparison.OrdinalIgnoreCase) || run.State.Equals("processing", StringComparison.OrdinalIgnoreCase);
+    private static ApiErrorResponse TransportError() => new() { Code = "AGENT-TRANSPORT", Message = "The assistant request could not be completed.", PossibleCause = "Check your connection and retry.", CorrelationId = "Unavailable" };
+
+    private async Task OpenAsync()
+    {
+        _open = true;
+        await LoadListAsync();
+        if (_conversation is not null) await ReloadAsync();
+    }
+    private void Close() => _open = false;
+    private async Task LoadListAsync()
+    {
+        try
+        {
+            var result = await Api.GetAsync<List<AgentConversationDto>>("/api/agent/conversations");
+            if (result.IsSuccess && result.Data is not null) _conversations = result.Data;
+            else _error = result.Error ?? TransportError();
+        }
+        catch (Exception) { _error = TransportError(); }
+    }
+    private async Task CreateAsync()
+    {
+        if (_busy || _pending is not null || !AppState.Can(ModuleKeys.AgentAssistant, AccessLevel.Read)) return;
+        _busy = true; _error = null;
+        try
+        {
+            var result = await Api.PostAsync<AgentConversationDto>("/api/agent/conversations");
+            if (result.IsSuccess && result.Data is not null) { _conversation = result.Data; _pending = null; await LoadListAsync(); }
+            else _error = result.Error ?? TransportError();
+        }
+        catch (Exception) { _error = TransportError(); }
+        finally { _busy = false; }
+    }
+    private async Task SelectConversationAsync(ChangeEventArgs args)
+    {
+        if (_pending is not null) { _error = new() { Code = "AGENT-RETRY", Message = "Resolve the pending submission first.", PossibleCause = "Retry or discard it before switching conversations.", CorrelationId = "Unavailable" }; return; }
+        if (Guid.TryParse(args.Value?.ToString(), out var id))
+        {
+            _conversation = _conversations.FirstOrDefault(x => x.Id == id);
+            await ReloadAsync();
+        }
+    }
+    private async Task ReloadAsync()
+    {
+        if (_conversation is null) return;
+        _error = null;
+        var id = _conversation.Id;
+        try
+        {
+            var result = await Api.GetAsync<AgentConversationDto>($"/api/agent/conversations/{id}");
+            if (_disposed || _conversation?.Id != id) return;
+            if (result.IsSuccess && result.Data is not null)
+            {
+                _conversation = result.Data;
+                StartPolling();
+            }
+            else _error = result.Error ?? TransportError();
+        }
+        catch (Exception) { if (!_disposed) _error = TransportError(); }
+    }
+    private async Task DeleteAsync()
+    {
+        if (_conversation is null || _busy || !AppState.Can(ModuleKeys.AgentAssistant, AccessLevel.Delete)) return;
+        _busy = true; _error = null;
+        try
+        {
+            var result = await Api.PostAsync<object?>($"/api/agent/conversations/{_conversation.Id}/delete", new AgentVersionRequest { ConcurrencyToken = _conversation.ConcurrencyToken });
+            if (result.IsSuccess) { _conversation = null; _pending = null; _confirmDelete = false; await LoadListAsync(); }
+            else _error = result.Error ?? TransportError();
+        }
+        catch (Exception) { _error = TransportError(); }
+        finally { _busy = false; }
+    }
+    private Task SubmitAsync()
+    {
+        if (_conversation is null || _conversation.Runs.Any(IsActive) || !_consent || string.IsNullOrWhiteSpace(_question) || _question.Length > 4000 || !AppState.Can(ModuleKeys.AgentAssistant, AccessLevel.Read)) return Task.CompletedTask;
+        _pendingConversation = _conversation.Id;
+        _pending = new AgentMessageRequest { ClientRequestId = Guid.NewGuid(), Question = _question.Trim(), ProviderConsent = true, PageContext = _useContext ? PageContext.Current : null };
+        return SendPendingAsync();
+    }
+    private async Task SendPendingAsync()
+    {
+        if (_pending is null || _busy || !AppState.Can(ModuleKeys.AgentAssistant, AccessLevel.Read)) return;
+        _busy = true; _error = null;
+        try
+        {
+            var result = await Api.PostAsync<AgentRunDto>($"/api/agent/conversations/{_pendingConversation}/messages", _pending);
+            if (result.IsSuccess && result.Data is not null)
+            {
+                _pending = null; _question = string.Empty; _consent = false; _focusQuestion = true;
+                await ReloadAsync();
+            }
+            else { _error = result.Error ?? TransportError(); _focusRetry = true; }
+        }
+        catch (Exception) { _error = TransportError(); _focusRetry = true; }
+        finally { _busy = false; }
+    }
+    private void DiscardPending() { _pending = null; _error = null; _focusQuestion = true; }
+    private async Task CancelRunAsync(Guid id)
+    {
+        if (_busy || !AppState.Can(ModuleKeys.AgentAssistant, AccessLevel.Read)) return;
+        _busy = true; _error = null;
+        try
+        {
+            var result = await Api.PostAsync<AgentRunDto>($"/api/agent/runs/{id}/cancel");
+            if (result.IsSuccess) await ReloadAsync(); else _error = result.Error ?? TransportError();
+        }
+        catch (Exception) { _error = TransportError(); }
+        finally { _busy = false; }
+    }
+    private bool _polling;
+    private void StartPolling()
+    {
+        if (!_polling && _conversation?.Runs.Any(IsActive) == true)
+        {
+            _polling = true;
+            _ = PollAsync();
+        }
+    }
+    private async Task PollAsync()
+    {
+        try
+        {
+            while (!_stop.IsCancellationRequested && AppState.Can(ModuleKeys.AgentAssistant, AccessLevel.Read))
+            {
+                var active = _conversation?.Runs.FirstOrDefault(IsActive);
+                if (active is null) break;
+                await Task.Delay(TimeSpan.FromSeconds(3), _stop.Token);
+                await InvokeAsync(async () =>
+                {
+                    if (_stop.IsCancellationRequested || _conversation?.Id != active.ConversationId) return;
+                    var result = await Api.GetAsync<AgentRunDto>($"/api/agent/runs/{active.Id}");
+                    if (!result.IsSuccess || result.Data is null) { _error = result.Error ?? TransportError(); _polling = false; StateHasChanged(); return; }
+                    await ReloadAsync();
+                    StateHasChanged();
+                });
+                if (!_polling) break;
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception) { if (!_disposed) await InvokeAsync(() => { _error = TransportError(); StateHasChanged(); }); }
+        finally { _polling = false; }
+    }
+    private void UseClarification(string text) => _question = text;
+    public void Dispose()
+    {
+        _disposed = true;
+        PageContext.Changed -= ContextChanged;
+        _stop.Cancel();
+        _stop.Dispose();
+    }
+}

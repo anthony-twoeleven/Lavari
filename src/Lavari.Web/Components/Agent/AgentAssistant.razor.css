@@ -1,0 +1,6 @@
+.agent-panel { display:flex; flex-direction:column; gap:.75rem; width:100%; min-width:0; }
+.agent-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; }
+.agent-toolbar select { flex:1; min-width:10rem; }
+.agent-history { max-height:40vh; overflow:auto; }
+.agent-run { border-bottom:1px solid var(--md-sys-color-outline-variant); padding:.75rem 0; overflow-wrap:anywhere; }
+@media (max-width: 600px) { .agent-history { max-height:35vh; } }

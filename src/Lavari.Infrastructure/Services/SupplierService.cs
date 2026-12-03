@@ -178,7 +178,8 @@ public sealed class SupplierService(
                 Id = a.Id, EntityType = a.EntityType, EntityId = a.EntityId, Operation = a.Operation,
                 OccurredAtUtc = a.OccurredAtUtc, ActorId = a.ActorId, ActorDisplayName = a.ActorDisplayName,
                 CorrelationId = a.CorrelationId, TransactionId = a.TransactionId, SchemaVersion = a.SchemaVersion,
-                BeforeJson = a.BeforeJson, AfterJson = a.AfterJson
+                BeforeJson = a.BeforeJson, AfterJson = a.AfterJson,
+                InitiatingUserId = a.InitiatingUserId, AgentActionId = a.AgentActionId
             }).ToListAsync(ct);
         return Page(rows, total, request);
     }

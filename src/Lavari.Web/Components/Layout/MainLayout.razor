@@ -2,10 +2,12 @@
 @implements IDisposable
 @inject LavariBrowserApiClient Api
 @inject AppSessionState AppState
+@inject AgentPageContextState AgentContext
 @inject IFormattingService Formatting
 @inject NavigationManager Nav
 @inject Microsoft.JSInterop.IJSRuntime JS
 @using Microsoft.JSInterop
+<link rel="stylesheet" href="Lavari.Web.styles.css" />
 
 @if (!AppState.IsInitialized)
 {
@@ -113,11 +115,16 @@ else
             </div>
         }
     </LvDialog>
+    @if (AppState.Can(ModuleKeys.AgentAssistant, AccessLevel.Read))
+    {
+        <Lavari.Web.Components.Agent.AgentAssistant />
+    }
 }
 
 @code {
     private bool _showNotifications;
     private bool _compact;
+    private bool _wasAuthenticated;
     private ApiErrorResponse? _appearanceError;
     private ElementReference _mobileMenu;
 
@@ -133,6 +140,8 @@ else
     protected override void OnInitialized()
     {
         AppState.Changed += OnStateChanged;
+        Nav.LocationChanged += OnLocationChanged;
+        ResetAgentContext();
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -210,7 +219,40 @@ else
         Nav.NavigateTo("/login");
     }
 
-    private void OnStateChanged() => InvokeAsync(StateHasChanged);
+    private void OnStateChanged()
+    {
+        if (_wasAuthenticated != AppState.IsAuthenticated)
+        {
+            _wasAuthenticated = AppState.IsAuthenticated;
+            ResetAgentContext();
+        }
+        _ = InvokeAsync(StateHasChanged);
+    }
 
-    public void Dispose() => AppState.Changed -= OnStateChanged;
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs args) => ResetAgentContext();
+
+    private void ResetAgentContext()
+    {
+        var path = Nav.ToBaseRelativePath(Nav.Uri).Split('?', '#')[0].Trim('/');
+        var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var kind = segments.Length == 0 ? "Home" : segments[0].ToLowerInvariant() switch
+        {
+            "jobs" => "Job",
+            "clients" => "Clients",
+            "products" => "Products",
+            "suppliers" => "Suppliers",
+            "images" => "Images",
+            "forecasting" => "Forecasting",
+            _ => "Home"
+        };
+        Guid? job = kind == "Job" && AppState.Can(ModuleKeys.Jobs, AccessLevel.Read) &&
+            segments.Length == 2 && Guid.TryParse(segments[1], out var id) ? id : null;
+        AgentContext.Reset(new AgentPageContextDto { PageKind = kind, JobId = job });
+    }
+
+    public void Dispose()
+    {
+        AppState.Changed -= OnStateChanged;
+        Nav.LocationChanged -= OnLocationChanged;
+    }
 }

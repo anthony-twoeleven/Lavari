@@ -20,6 +20,7 @@ builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
 builder.Services.AddScoped<LavariBrowserApiClient>();
 builder.Services.AddScoped<AppSessionState>();
+builder.Services.AddScoped<AgentPageContextState>();
 
 var keysDir = ResolveDataProtectionKeysPath(builder.Configuration["Lavari:DataProtectionKeysPath"]);
 builder.Services.AddDataProtection()

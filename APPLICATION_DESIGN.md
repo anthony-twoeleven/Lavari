@@ -177,16 +177,38 @@ relevant features are implemented.
   service identity, least-privilege permissions and audit history. Treat
   suggestions as untrusted drafts, not authoritative facts or automatic
   purchases, and protect supplier sessions and customer data.
-- Future AI assistance can answer questions using explicitly authorized
-  application information, suggest links and prepare job drafts for review.
-  Future image editing can create a separately retained AI-derived image
-  without replacing its source. Both require explicit consent, appropriate
+- A global assistant FAB opens an authenticated chat on every business page.
+  The current page and selected record are visible, optional context hints;
+  an explicit question can concern a different job. Require separate consent
+  before sending the question and authorized context to Gemini.
+- Return an ordered, versioned JSON block envelope for plain text, verified
+  links, live record cards/lists, details, known clarification forms and action
+  previews. The server validates references and hydrates records; the model
+  cannot supply executable UI, arbitrary forms or authoritative record data.
+- Permission-aware tools can answer business questions and propose creating a
+  job, adding/updating a job item, updating procurement indicators or moving a
+  partial quantity to another job of the same client and currency. Require
+  explicit approval of a versioned preview before any business mutation.
+  Moving ten of twenty flowers preserves the total quantity and the source
+  details, optionally copying procurement indicators. It never clones orders,
+  purchases, payments, quote exclusions or issued financial status.
+- The Agent Controller traces runs, tool steps, proposals, approvals and
+  failures. Business history identifies the service, initiating/approving
+  user and action. Reversion is a reviewed compensating change with drift,
+  permission and edit-lease checks, not erasure of history. Later changes or
+  dependent records can require a manual correction instead.
+- Learning means reviewed, inactive-by-default, module/job-scoped guidance
+  derived from corrections and failures. Only authorized staff activate it;
+  the model cannot change permissions, policy or its own guidance.
+- Future image editing can create a separately retained AI-derived image
+  without replacing its source. AI workflows require explicit consent, appropriate
   data rights and the same permission, audit and review protections.
 
 The conceptual model includes Client, JobGroup, Job, JobDate, TimeEntry,
 Product, ProductVariant, JobLineItem, MoodBoard, MoodBoardCanvas, Quote,
 Invoice, Procurement, Receipt, ImageAsset, EmailConnection, User, Role,
-Permission, ApplicationVariable and AuditEntry. Detailed fields and business
+Permission, ApplicationVariable, AuditEntry, AgentConversation, AgentRun,
+AgentActionPlan, AgentTrace, AgentFailure and AgentGuidance. Detailed fields and business
 workflows remain to be agreed with the firm.
 
 ### Access and accountability

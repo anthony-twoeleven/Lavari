@@ -204,6 +204,8 @@ public interface IFinancialDocumentService
     Task<FinancialDocumentDto> IssueAsync(Guid documentId, string concurrencyToken, Guid? leaseId, long? fencingVersion, Guid? jobLeaseId = null, long? jobFencingVersion = null, CancellationToken ct = default);
     Task<FinancialDocumentDto> MarkPaidAsync(Guid documentId, MarkInvoicePaidRequest request, CancellationToken ct = default);
     Task<IReadOnlyList<LineItemFinancialStatusDto>> ListLineItemFinancialStatusAsync(Guid jobId, CancellationToken ct = default);
+    /// <summary>Returns status only for the selected line items of the job; at most 100 distinct IDs.</summary>
+    Task<IReadOnlyList<LineItemFinancialStatusDto>> ListLineItemFinancialStatusAsync(Guid jobId, IReadOnlyCollection<Guid> lineItemIds, CancellationToken ct = default);
     Task<LineItemFinancialStatusDto> SetLineItemQuoteExclusionAsync(Guid itemId, SetLineItemQuoteExclusionRequest request, CancellationToken ct = default);
     Task<IReadOnlyList<AuditEntryDto>> GetDocumentHistoryAsync(Guid documentId, CancellationToken ct = default);
     Task<IReadOnlyList<GeneratedArtifactDto>> ListArtifactsAsync(Guid jobId, ArtifactSourceType? sourceType = null, Guid? sourceId = null, CancellationToken ct = default);

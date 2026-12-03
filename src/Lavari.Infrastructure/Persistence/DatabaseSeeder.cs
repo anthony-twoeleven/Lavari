@@ -5,6 +5,7 @@ using Lavari.Domain.Errors;
 using Lavari.Domain.Security;
 using Lavari.Infrastructure.Persistence.Entities;
 using Lavari.Infrastructure.Security;
+using Lavari.Infrastructure.Agent;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -81,6 +82,7 @@ public sealed class DatabaseSeeder
         await SeedErrorCodeCatalogAsync(ct);
         await SeedApplicationVariablesAsync(ct);
         await SeedLlmServicePrincipalAsync(ct);
+        await SeedAgentServicePrincipalAsync(ct);
         await SeedSupplierMediaServicePrincipalAsync(ct);
 
         if (seedDevSuperAdmin)
@@ -94,6 +96,38 @@ public sealed class DatabaseSeeder
         {
             await SeedDocumentTemplatesAsync(templatesDirectory, ct);
         }
+    }
+
+    private async Task SeedAgentServicePrincipalAsync(CancellationToken ct)
+    {
+        var role = await _db.Roles.IgnoreQueryFilters().SingleOrDefaultAsync(r => r.Name == AgentAuthorization.RoleName, ct);
+        if (role is null)
+        {
+            role = new RoleEntity { Id = _ids.NewId(), Name = AgentAuthorization.RoleName,
+                Description = "Named assistant service; tools remain limited by the initiating user's current grants." };
+            _db.Roles.Add(role);
+            foreach (var grant in AgentAuthorization.MaximumGrants)
+                _db.RolePermissions.Add(new RolePermissionEntity { Id = _ids.NewId(), RoleId = role.Id,
+                    ModuleKey = grant.Key, AccessLevel = grant.Value });
+        }
+        var normalized = AgentAuthorization.PrincipalEmail.ToUpperInvariant();
+        if (!await _db.Users.IgnoreQueryFilters().AnyAsync(u => u.NormalizedEmail == normalized, ct))
+        {
+            var user = new UserEntity { Id = _ids.NewId(), Email = AgentAuthorization.PrincipalEmail,
+                NormalizedEmail = normalized, DisplayName = "Lavari AI Assistant", IsSystemPrincipal = true };
+            _db.Users.Add(user);
+            _db.UserRoles.Add(new UserRoleEntity { Id = _ids.NewId(), UserId = user.Id, RoleId = role.Id });
+        }
+        foreach (var (key, value) in new[] { ("Agent.SpendCurrency", "AUD"), ("Agent.DailyLimitCents", "1000"),
+            ("Agent.UserDailyLimitCents", "500"), ("Agent.UserDailyRequests", "30"), ("Agent.ReservationCents", "100") })
+        {
+            if (!await _db.ApplicationVariables.IgnoreQueryFilters().AnyAsync(v => v.Key == key, ct))
+                _db.ApplicationVariables.Add(new ApplicationVariableEntity { Id = _ids.NewId(), Key = key,
+                    Value = value, ValueType = key.EndsWith("Currency", StringComparison.Ordinal) ?
+                        ApplicationVariableValueType.String : ApplicationVariableValueType.Int,
+                    Description = "Assistant conservative per-run reservation policy; review model pricing before enabling." });
+        }
+        await _db.SaveChangesAsync(ct);
     }
 
     public async Task SeedDevelopmentClientsAsync(CancellationToken ct = default)

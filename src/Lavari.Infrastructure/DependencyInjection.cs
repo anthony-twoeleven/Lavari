@@ -5,6 +5,7 @@ using Lavari.Application.Security;
 using Lavari.Application.Services;
 using Lavari.Domain.Errors;
 using Lavari.Infrastructure.Caching;
+using Lavari.Infrastructure.Agent;
 using Lavari.Infrastructure.Documents;
 using Lavari.Infrastructure.Integrations;
 using Lavari.Infrastructure.Locking;
@@ -44,6 +45,17 @@ public static class DependencyInjection
         services.Configure<AppCacheOptions>(configuration.GetSection("Lavari:Cache"));
         services.Configure<LavariStorageOptions>(configuration.GetSection("Lavari"));
         services.Configure<LavariIntegrationsOptions>(configuration.GetSection("Lavari:Integrations"));
+        services.Configure<AgentOptions>(configuration.GetSection("Lavari:Agent"));
+        services.AddScoped<IAgentAuditContext, AgentAuditContext>();
+        services.AddScoped<AgentAuthorization>();
+        services.AddScoped<AgentService>();
+        services.AddScoped<IAgentService>(sp => sp.GetRequiredService<AgentService>());
+        services.AddScoped<IAgentToolRegistry, AgentToolRegistry>();
+        services.AddScoped<IAgentRunProcessor, AgentRunProcessor>();
+        services.TryAddSingleton<IAgentModelProvider>(sp => new GeminiAgentModelProvider(
+            sp.GetRequiredService<GeminiApiClient>(), sp.GetRequiredService<ILogger<GeminiAgentModelProvider>>()));
+        if (configuration.GetValue<bool>("Lavari:Agent:Enabled"))
+            services.AddHostedService<AgentWorker>();
 
         services.AddSingleton<IAppCacheService, AppCacheService>();
         services.AddSingleton<IPrivateFileStore, LocalPrivateFileStore>();

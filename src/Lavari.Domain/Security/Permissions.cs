@@ -35,6 +35,8 @@ public static class ModuleKeys
     public const string ApplicationVariables = "application_variables";
     public const string OperationalErrors = "operational_errors";
     public const string AccountAppearance = "account_appearance";
+    public const string AgentAssistant = "agent_assistant";
+    public const string AgentGovernance = "agent_governance";
 
     public static readonly FrozenSet<string> All = new[]
     {
@@ -60,7 +62,9 @@ public static class ModuleKeys
         RolesAndPermissions,
         ApplicationVariables,
         OperationalErrors,
-        AccountAppearance
+        AccountAppearance,
+        AgentAssistant,
+        AgentGovernance
     }.ToFrozenSet(StringComparer.Ordinal);
 }
 
@@ -98,7 +102,9 @@ public static class PermissionRegistry
         new(ModuleKeys.RolesAndPermissions, "Roles & Permissions", "Administration"),
         new(ModuleKeys.ApplicationVariables, "Application Variables", "Administration"),
         new(ModuleKeys.OperationalErrors, "Operational Errors", "Administration"),
-        new(ModuleKeys.AccountAppearance, "Account Appearance", "Account")
+        new(ModuleKeys.AccountAppearance, "Account Appearance", "Account"),
+        new(ModuleKeys.AgentAssistant, "AI Assistant", "Integrations"),
+        new(ModuleKeys.AgentGovernance, "Agent Controller", "Administration")
     ];
 
     public static bool IsRegistered(string? moduleKey)

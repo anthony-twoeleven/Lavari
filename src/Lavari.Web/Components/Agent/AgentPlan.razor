@@ -1,0 +1,168 @@
+@inject LavariBrowserApiClient Api
+@inject AppSessionState AppState
+@inject IFormattingService Formatting
+
+<section class="agent-plan">
+    <h3>Action plan</h3>
+    <LvErrorBanner Error="_error" />
+    @if (_plan is not null)
+    {
+        <p>@_plan.Summary · @_plan.State</p>
+        @if (AppState.Can(ModuleKeys.AgentGovernance, AccessLevel.Read))
+        {
+            <p><a href="/agent-controller">View runs and traces in Agent Controller</a> · Run @_plan.RunId</p>
+        }
+        <p>Review the proposed changes before approving. The server will recheck permissions and versions.</p>
+        <pre>@FormatPreview(_plan.Preview)</pre>
+        @if (!string.IsNullOrWhiteSpace(_plan.ErrorMessage)) { <p role="alert">@_plan.ErrorMessage</p> }
+        <label for="@_reasonId">Reason (required for reject or revert)</label>
+        <input id="@_reasonId" class="lv-input" @bind="_reason" @bind:event="oninput" disabled="@_busy" />
+        <div class="agent-actions">
+            <LvButton Small="true" Disabled="@(_busy || !CanAlter || !IsProposed)" OnClick="() => _confirm = true">Review approval</LvButton>
+            <LvButton Small="true" Variant="outlined" Disabled="@(_busy || !CanAlter || !IsProposed || string.IsNullOrWhiteSpace(_reason))" OnClick='() => ChangeAsync("reject")'>Reject</LvButton>
+            <LvButton Small="true" Variant="outlined" Disabled="@(_busy || !CanRevert || !IsRevertible || string.IsNullOrWhiteSpace(_reason))" OnClick="ReviewRevertAsync">Review revert</LvButton>
+        </div>
+        @if (_confirm)
+        {
+            <div role="alert">
+                <p>Approve this exact preview and apply the proposed changes?</p>
+                <LvButton Small="true" Disabled="@(_busy || !CanAlter || !IsProposed)" OnClick='() => ChangeAsync("approve")'>Confirm approval</LvButton>
+                <LvButton Small="true" Variant="outlined" OnClick="() => _confirm = false">Cancel</LvButton>
+            </div>
+        }
+        @if (_revertPreview is not null)
+        {
+            <div class="agent-revert-preview">
+                <h4>Revert preview</h4>
+                <pre>@FormatPreview(_revertPreview.Preview)</pre>
+                @if (!_revertPreview.CanRevert)
+                {
+                    <p role="alert">@(_revertPreview.Blocker ?? "This action cannot currently be reverted.")</p>
+                }
+                <p>Confirm only after reviewing the reversal. The server will recheck the plan and affected records.</p>
+                <LvButton Small="true" Disabled="@(_busy || !CanRevert || !IsRevertible || !_revertPreview.CanRevert || string.IsNullOrWhiteSpace(_reason))" OnClick='() => ChangeAsync("revert")'>Confirm revert</LvButton>
+                <LvButton Small="true" Variant="outlined" Disabled="_busy" OnClick="() => _revertPreview = null">Cancel</LvButton>
+            </div>
+        }
+    }
+    else if (_error is null) { <p>Loading plan…</p> }
+    @if (_error is not null) { <LvButton Variant="outlined" Small="true" Disabled="_busy" OnClick="LoadAsync">Retry</LvButton> }
+</section>
+
+@code {
+    [Parameter] public Guid PlanId { get; set; }
+    [Parameter] public EventCallback OnChanged { get; set; }
+    private readonly string _reasonId = $"plan-reason-{Guid.NewGuid():N}";
+    private AgentPlanDto? _plan;
+    private AgentRevertPreviewDto? _revertPreview;
+    private ApiErrorResponse? _error;
+    private string _reason = string.Empty;
+    private bool _busy, _confirm;
+    private Guid? _loadedId;
+    private bool CanAlter => AppState.Can(ModuleKeys.AgentAssistant, AccessLevel.Alter);
+    private bool CanRevert => AppState.Can(ModuleKeys.AgentGovernance, AccessLevel.Alter);
+    private bool IsProposed => _plan?.State.Equals("proposed", StringComparison.OrdinalIgnoreCase) == true || _plan?.State.Equals("pending", StringComparison.OrdinalIgnoreCase) == true;
+    private bool IsRevertible => _plan?.State.Equals("completed", StringComparison.OrdinalIgnoreCase) == true;
+    private static ApiErrorResponse TransportError() => new() { Code = "AGENT-TRANSPORT", Message = "The plan could not be loaded or changed.", PossibleCause = "Check your connection and retry.", CorrelationId = "Unavailable" };
+    private string FormatPreview(System.Text.Json.JsonElement preview)
+    {
+        if (preview.ValueKind is System.Text.Json.JsonValueKind.Undefined) return "Preview unavailable";
+        using var buffer = new System.IO.MemoryStream();
+        using (var writer = new System.Text.Json.Utf8JsonWriter(buffer, new System.Text.Json.JsonWriterOptions { Indented = true }))
+            WritePreview(writer, preview, null, null);
+        return System.Text.Encoding.UTF8.GetString(buffer.ToArray());
+    }
+
+    private void WritePreview(System.Text.Json.Utf8JsonWriter writer, System.Text.Json.JsonElement value, string? name, string? currency)
+    {
+        if (value.ValueKind == System.Text.Json.JsonValueKind.Object)
+        {
+            var localCurrency = value.EnumerateObject()
+                .Where(p => p.Name.Equals("currency", StringComparison.OrdinalIgnoreCase) || p.Name.Equals("defaultCurrency", StringComparison.OrdinalIgnoreCase))
+                .Where(p => p.Value.ValueKind == System.Text.Json.JsonValueKind.String)
+                .Select(p => p.Value.GetString()).FirstOrDefault() ?? currency;
+            writer.WriteStartObject();
+            foreach (var property in value.EnumerateObject())
+            {
+                var formattedName = property.Value.ValueKind == System.Text.Json.JsonValueKind.Number &&
+                    property.Value.TryGetInt64(out _) && property.Name.EndsWith("Milli", StringComparison.OrdinalIgnoreCase)
+                    ? property.Name[..^5] + " (units)"
+                    : property.Value.ValueKind == System.Text.Json.JsonValueKind.Number &&
+                      property.Value.TryGetInt64(out _) && property.Name.EndsWith("Cents", StringComparison.OrdinalIgnoreCase)
+                        ? property.Name[..^5] + " (amount)" : property.Name;
+                writer.WritePropertyName(formattedName);
+                WritePreview(writer, property.Value, property.Name, localCurrency);
+            }
+            writer.WriteEndObject();
+        }
+        else if (value.ValueKind == System.Text.Json.JsonValueKind.Array)
+        {
+            writer.WriteStartArray();
+            foreach (var item in value.EnumerateArray()) WritePreview(writer, item, null, currency);
+            writer.WriteEndArray();
+        }
+        else if (name is not null && value.ValueKind == System.Text.Json.JsonValueKind.Number && value.TryGetInt64(out var number) && name.EndsWith("Milli", StringComparison.OrdinalIgnoreCase))
+            writer.WriteStringValue((number / 1000m).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture));
+        else if (name is not null && value.ValueKind == System.Text.Json.JsonValueKind.Number && value.TryGetInt64(out var cents) && name.EndsWith("Cents", StringComparison.OrdinalIgnoreCase))
+        {
+            var code = currency?.Trim().ToUpperInvariant();
+            writer.WriteStringValue(code is not null && MoneyCents.SupportedTwoDecimalCurrencies.Contains(code) && cents is >= MoneyCents.MinSafeJsInteger and <= MoneyCents.MaxSafeJsInteger
+                ? $"{Formatting.FormatMoney(new MoneyCents(cents, code))} {code}"
+                : $"{cents.ToString(System.Globalization.CultureInfo.InvariantCulture)} cents (currency unavailable or unsupported)");
+        }
+        else value.WriteTo(writer);
+    }
+    protected override Task OnParametersSetAsync()
+    {
+        if (_loadedId == PlanId) return Task.CompletedTask;
+        _loadedId = PlanId;
+        _plan = null;
+        _revertPreview = null;
+        return LoadAsync();
+    }
+    private async Task LoadAsync()
+    {
+        _error = null;
+        var id = PlanId;
+        try
+        {
+            var result = await Api.GetAsync<AgentPlanDto>($"/api/agent/plans/{id}");
+            if (id != PlanId) return;
+            if (result.IsSuccess && result.Data is not null) _plan = result.Data;
+            else _error = result.Error ?? TransportError();
+        }
+        catch (Exception) { if (id == PlanId) _error = TransportError(); }
+    }
+    private async Task ReviewRevertAsync()
+    {
+        if (_plan is null || _busy || !CanRevert || !IsRevertible || string.IsNullOrWhiteSpace(_reason)) return;
+        _busy = true; _error = null; _revertPreview = null;
+        var id = PlanId;
+        try
+        {
+            var result = await Api.GetAsync<AgentRevertPreviewDto>($"/api/agent/plans/{id}/revert-preview");
+            if (id != PlanId) return;
+            if (result.IsSuccess && result.Data is { } preview && preview.PlanId == id && !string.IsNullOrWhiteSpace(preview.ConcurrencyToken))
+                _revertPreview = preview;
+            else _error = result.Error ?? TransportError();
+        }
+        catch (Exception) { if (id == PlanId) _error = TransportError(); }
+        finally { _busy = false; }
+    }
+    private async Task ChangeAsync(string action)
+    {
+        if (_plan is null || _busy || (action == "revert" ? !CanRevert : !CanAlter) || (action != "approve" && string.IsNullOrWhiteSpace(_reason))) return;
+        if (action == "revert" && (!IsRevertible || _revertPreview is null || !_revertPreview.CanRevert || _revertPreview.PlanId != PlanId)) return;
+        if (action == "approve" && (!_confirm || !IsProposed)) return;
+        _busy = true; _error = null;
+        try
+        {
+            var token = action == "revert" ? _revertPreview!.ConcurrencyToken : _plan.ConcurrencyToken;
+            var result = await Api.PostAsync<AgentPlanDto>($"/api/agent/plans/{PlanId}/{action}", new AgentVersionRequest { ConcurrencyToken = token, Reason = action == "approve" ? null : _reason.Trim() });
+            if (result.IsSuccess) { _confirm = false; _revertPreview = null; _reason = string.Empty; await LoadAsync(); await OnChanged.InvokeAsync(); }
+            else { _error = result.Error ?? TransportError(); _confirm = false; _revertPreview = null; }
+        }
+        catch (Exception) { _error = TransportError(); _confirm = false; _revertPreview = null; }
+        finally { _busy = false; }
+    }
+}

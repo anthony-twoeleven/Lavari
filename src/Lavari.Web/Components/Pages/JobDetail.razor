@@ -2,6 +2,7 @@
 @implements IAsyncDisposable
 @inject LavariBrowserApiClient Api
 @inject AppSessionState AppState
+@inject AgentPageContextState AgentContext
 @inject IFormattingService Formatting
 @inject Microsoft.JSInterop.IJSRuntime JS
 @using Microsoft.JSInterop
@@ -1154,10 +1155,33 @@ else
 
     private bool CanEditJob => _lockStatus?.IsHeldByCurrentSession == true && AppState.Can(ModuleKeys.Jobs, AccessLevel.Alter);
 
-    protected override Task OnParametersSetAsync() => LoadAllAsync();
+    private long _agentContextGeneration;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        await Task.Yield();
+        if (AgentContext.Current.PageKind != "Job" || AgentContext.Current.JobId != JobId) return;
+        _agentContextGeneration = AgentContext.Generation;
+        await LoadAllAsync();
+    }
+
+    private void PublishAgentContext(Guid? focusedItem = null)
+    {
+        if (_job is null || _job.Id != JobId || !AppState.Can(ModuleKeys.Jobs, AccessLevel.Read)) return;
+        AgentContext.Publish(_agentContextGeneration, new AgentPageContextDto
+        {
+            PageKind = "Job",
+            JobId = _job.Id,
+            ClientId = AppState.Can(ModuleKeys.Clients, AccessLevel.Read) ? _job.ClientId : null,
+            ActiveSection = _tab,
+            FocusedLineItemId = AppState.Can(ModuleKeys.JobLineItems, AccessLevel.Read) ? focusedItem : null
+        });
+    }
 
     private async Task LoadAllAsync()
     {
+        var contextGeneration = _agentContextGeneration;
+        var contextJobId = JobId;
         _loading = true;
         _error = null;
         try
@@ -1165,6 +1189,8 @@ else
             var jResp = await Api.GetAsync<JobDto>($"/api/jobs/{JobId}");
             if (!jResp.IsSuccess || jResp.Data is null) { _error = jResp.Error; return; }
             _job = jResp.Data;
+            if (contextGeneration == _agentContextGeneration && contextGeneration == AgentContext.Generation && _job.Id == contextJobId)
+                PublishAgentContext();
             _jobDraft = new JobDraft
             {
                 Name = _job.Name,
@@ -1189,6 +1215,7 @@ else
     {
         if (_tabLoading || _tab == tab) return;
         _tab = tab;
+        PublishAgentContext();
         _error = null;
         _notice = null;
         _tabLoading = true;
@@ -1725,6 +1752,7 @@ else
 
     private async Task OpenManageLineItemAsync(JobLineItemDto item)
     {
+        PublishAgentContext(item.Id);
         _error = null;
         _lineItemBeingManaged = item;
         _lineItemEditLeaseHeld = false;
@@ -1952,6 +1980,7 @@ else
         CloseAttributeModal();
         _showLineItemModal = false;
         _lineItemBeingManaged = null;
+        PublishAgentContext();
     }
     private async Task SaveDateAsync()
     {
@@ -2033,10 +2062,12 @@ else
                     _lineItemEditLeaseHeld = false;
                     CloseAttributeModal();
                     _showLineItemModal = false;
+                    PublishAgentContext();
                 }
                 return;
             }
             _showLineItemModal = false;
+            PublishAgentContext();
             ResetLineItemEditor();
             await RefreshTabDataAsync();
         }

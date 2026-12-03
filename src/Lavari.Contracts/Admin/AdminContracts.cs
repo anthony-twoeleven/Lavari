@@ -16,6 +16,8 @@ public sealed record AuditEntryDto
     public required int SchemaVersion { get; init; }
     public string? BeforeJson { get; init; }
     public string? AfterJson { get; init; }
+    public Guid? InitiatingUserId { get; init; }
+    public Guid? AgentActionId { get; init; }
 }
 
 public sealed record ApplicationVariableDto

@@ -736,7 +736,23 @@ public sealed class FinancialDocumentService : IFinancialDocumentService
         return await GetAsync(doc.Id, ct);
     }
 
-    public async Task<IReadOnlyList<LineItemFinancialStatusDto>> ListLineItemFinancialStatusAsync(Guid jobId, CancellationToken ct = default)
+    private const int MaxSelectedFinancialStatusItems = 100;
+
+    public Task<IReadOnlyList<LineItemFinancialStatusDto>> ListLineItemFinancialStatusAsync(Guid jobId, CancellationToken ct = default)
+        => ListLineItemFinancialStatusCoreAsync(jobId, null, ct);
+
+    public Task<IReadOnlyList<LineItemFinancialStatusDto>> ListLineItemFinancialStatusAsync(
+        Guid jobId, IReadOnlyCollection<Guid> lineItemIds, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(lineItemIds);
+        var selected = lineItemIds.Distinct().ToArray();
+        if (selected.Length > MaxSelectedFinancialStatusItems || selected.Contains(Guid.Empty))
+            throw new ValidationServiceException($"Select between 0 and {MaxSelectedFinancialStatusItems} valid line items.");
+        return ListLineItemFinancialStatusCoreAsync(jobId, selected, ct);
+    }
+
+    private async Task<IReadOnlyList<LineItemFinancialStatusDto>> ListLineItemFinancialStatusCoreAsync(
+        Guid jobId, Guid[]? selectedLineItemIds, CancellationToken ct)
     {
         _permissions.Require(ModuleKeys.Jobs, AccessLevel.Read);
         _permissions.Require(ModuleKeys.JobLineItems, AccessLevel.Read);
@@ -747,7 +763,14 @@ public sealed class FinancialDocumentService : IFinancialDocumentService
         if (!await _db.Jobs.AnyAsync(j => j.Id == jobId, ct))
             throw new NotFoundServiceException("Job not found.");
 
-        var items = await _db.JobLineItems.AsNoTracking().Where(i => i.JobId == jobId).ToListAsync(ct);
+        var itemQuery = _db.JobLineItems.AsNoTracking().Where(i => i.JobId == jobId);
+        if (selectedLineItemIds is not null)
+        {
+            if (selectedLineItemIds.Length == 0)
+                return [];
+            itemQuery = itemQuery.Where(i => selectedLineItemIds.Contains(i.Id));
+        }
+        var items = await itemQuery.ToListAsync(ct);
         var ids = items.Select(i => i.Id).ToArray();
         var settings = canQuote
             ? await _db.LineItemQuoteSettings.AsNoTracking().Where(s => ids.Contains(s.JobLineItemId)).ToListAsync(ct)
@@ -831,7 +854,8 @@ public sealed class FinancialDocumentService : IFinancialDocumentService
                 Id = a.Id, EntityType = a.EntityType, EntityId = a.EntityId, Operation = a.Operation,
                 OccurredAtUtc = a.OccurredAtUtc, ActorId = a.ActorId, ActorDisplayName = a.ActorDisplayName,
                 CorrelationId = a.CorrelationId, TransactionId = a.TransactionId, SchemaVersion = a.SchemaVersion,
-                BeforeJson = a.BeforeJson, AfterJson = a.AfterJson
+                BeforeJson = a.BeforeJson, AfterJson = a.AfterJson,
+                InitiatingUserId = a.InitiatingUserId, AgentActionId = a.AgentActionId
             }).ToListAsync(ct);
     }
 

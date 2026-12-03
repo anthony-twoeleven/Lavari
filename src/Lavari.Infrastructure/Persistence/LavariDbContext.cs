@@ -28,6 +28,7 @@ public sealed class LavariDbContext : DbContext
     private readonly TimeProvider _timeProvider;
     private readonly ICurrentActorContext _actor;
     private readonly IIdGenerator _idGenerator;
+    private readonly IAgentAuditContext? _agentAudit;
 
     // Optional test hook to verify atomic rollback if audit persistence fails.
     internal bool SimulateAuditWriteFailure { get; set; }
@@ -36,12 +37,14 @@ public sealed class LavariDbContext : DbContext
         DbContextOptions<LavariDbContext> options,
         TimeProvider timeProvider,
         ICurrentActorContext actor,
-        IIdGenerator idGenerator)
+        IIdGenerator idGenerator,
+        IAgentAuditContext? agentAudit = null)
         : base(options)
     {
         _timeProvider = timeProvider;
         _actor = actor;
         _idGenerator = idGenerator;
+        _agentAudit = agentAudit;
     }
 
     public DbSet<AuditEntryEntity> AuditEntries => Set<AuditEntryEntity>();
@@ -97,10 +100,40 @@ public sealed class LavariDbContext : DbContext
     public DbSet<LineItemImageImportWorkEntity> LineItemImageImportWork => Set<LineItemImageImportWorkEntity>();
     public DbSet<SupplierProductImageImportWorkEntity> SupplierProductImageImportWork => Set<SupplierProductImageImportWorkEntity>();
     public DbSet<AiSpendReservationEntity> AiSpendReservations => Set<AiSpendReservationEntity>();
+    public DbSet<AgentConversationEntity> AgentConversations => Set<AgentConversationEntity>();
+    public DbSet<AgentRunEntity> AgentRuns => Set<AgentRunEntity>();
+    public DbSet<AgentActionPlanEntity> AgentActionPlans => Set<AgentActionPlanEntity>();
+    public DbSet<AgentTraceEntity> AgentTraces => Set<AgentTraceEntity>();
+    public DbSet<AgentFailureEntity> AgentFailures => Set<AgentFailureEntity>();
+    public DbSet<AgentGuidanceEntity> AgentGuidance => Set<AgentGuidanceEntity>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
+        modelBuilder.Entity<AgentConversationEntity>().HasIndex(x => new { x.OwnerUserId, x.UpdatedAtUtc });
+        modelBuilder.Entity<AgentRunEntity>(e =>
+        {
+            e.HasOne(x => x.Conversation).WithMany().HasForeignKey(x => x.ConversationId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.InitiatingUserId, x.ClientRequestId }).IsUnique();
+            e.HasIndex(x => new { x.State, x.CreatedAtUtc });
+            e.HasIndex(x => new { x.BudgetDateUtc, x.InitiatingUserId });
+        });
+        modelBuilder.Entity<AgentActionPlanEntity>(e =>
+        {
+            e.HasOne(x => x.Run).WithMany().HasForeignKey(x => x.RunId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => x.RunId);
+        });
+        modelBuilder.Entity<AgentTraceEntity>(e =>
+        {
+            e.HasOne(x => x.Run).WithMany().HasForeignKey(x => x.RunId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.RunId, x.OccurredAtUtc });
+        });
+        modelBuilder.Entity<AgentFailureEntity>(e =>
+        {
+            e.HasOne(x => x.Run).WithMany().HasForeignKey(x => x.RunId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => x.RunId);
+        });
+        modelBuilder.Entity<AgentGuidanceEntity>().HasIndex(x => new { x.IsActive, x.ModuleKey, x.JobId });
 
         modelBuilder.Entity<AiSpendReservationEntity>(e =>
         {
@@ -470,7 +503,7 @@ public sealed class LavariDbContext : DbContext
         var actorId = _actor.ActorId?.ToString("D") ?? (_actor.IsSystemPrincipal ? "system" : "anonymous");
         var actorName = string.IsNullOrWhiteSpace(_actor.ActorDisplayName) ? actorId : _actor.ActorDisplayName;
         var correlationId = string.IsNullOrWhiteSpace(_actor.CorrelationId) ? _idGenerator.NewId().ToString("N") : _actor.CorrelationId;
-        var transactionId = _idGenerator.NewId().ToString("N");
+        var transactionId = (Database.CurrentTransaction?.TransactionId ?? _idGenerator.NewId()).ToString("N");
 
         var auditRows = new List<AuditEntryEntity>();
 
@@ -554,7 +587,9 @@ public sealed class LavariDbContext : DbContext
                     TransactionId = transactionId,
                     SchemaVersion = 1,
                     BeforeJson = beforeJson,
-                    AfterJson = afterJson
+                    AfterJson = afterJson,
+                    InitiatingUserId = _agentAudit?.InitiatingUserId,
+                    AgentActionId = _agentAudit?.ActionId
                 });
             }
         }

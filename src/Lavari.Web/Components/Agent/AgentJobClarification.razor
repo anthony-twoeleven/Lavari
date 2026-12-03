@@ -1,0 +1,80 @@
+@inject LavariBrowserApiClient Api
+@inject AppSessionState AppState
+
+<section class="clarification">
+    <h3>Job details for review</h3>
+    <p>These details are sent as a message; no job is created by this form.</p>
+    <LvErrorBanner Error="_error" />
+    @if (AppState.Can(ModuleKeys.Clients, AccessLevel.Read) && AppState.Can(ModuleKeys.JobGroups, AccessLevel.Read))
+    {
+        <label for="@_clientId">Client</label>
+        <select id="@_clientId" class="lv-select" value="@_client" @onchange="SelectClientAsync" disabled="@_loading">
+            <option value="">Select client</option>
+            @foreach (var client in _clients) { <option value="@client.Id">@client.Name</option> }
+        </select>
+        <div>
+            <LvButton Small="true" Variant="outlined" Disabled="@(_loading || _page <= 1)" OnClick="() => LoadClientsAsync(_page - 1)">Previous</LvButton>
+            <span>Client page @_page</span>
+            <LvButton Small="true" Variant="outlined" Disabled="@(_loading || !_hasNext)" OnClick="() => LoadClientsAsync(_page + 1)">Next</LvButton>
+        </div>
+        <label for="@_groupId">Job group</label>
+        <select id="@_groupId" class="lv-select" @bind="_group" disabled="@_loading">
+            <option value="">Select group</option>
+            @foreach (var group in _groups) { <option value="@group.Id">@group.Name</option> }
+        </select>
+    }
+    else { <p>Client and job group read permissions are required to select a group.</p> }
+    <LvTextField Label="Job name" Required="true" Value="@_name" ValueChanged="v => _name = v ?? string.Empty" />
+    <TimeZoneSelect @bind-Value="_zone" />
+    <LvTextField Label="Currency (ISO)" Required="true" Value="@_currency" ValueChanged="v => _currency = v ?? string.Empty" />
+    <LvTextField Label="PO number" Value="@_po" ValueChanged="v => _po = v" />
+    <LvTextField Label="Description" Multiline="true" Value="@_description" ValueChanged="v => _description = v" />
+    <LvButton Small="true" Disabled="@(_loading || _group == Guid.Empty || string.IsNullOrWhiteSpace(_name) || string.IsNullOrWhiteSpace(_currency))" OnClick="SubmitAsync">Use in message</LvButton>
+</section>
+
+@code {
+    [Parameter] public EventCallback<string> OnSubmit { get; set; }
+    private readonly string _clientId = $"client-{Guid.NewGuid():N}", _groupId = $"group-{Guid.NewGuid():N}";
+    private List<ClientDto> _clients = [];
+    private List<JobGroupDto> _groups = [];
+    private Guid _client, _group;
+    private int _page = 1;
+    private long _selectionGeneration;
+    private bool _loading, _hasNext;
+    private string _name = "", _zone = "Australia/Sydney", _currency = "AUD";
+    private string? _po, _description;
+    private ApiErrorResponse? _error;
+    private static ApiErrorResponse TransportError() => new() { Code = "AGENT-TRANSPORT", Message = "Job choices could not be loaded.", PossibleCause = "Check your connection and permissions and retry.", CorrelationId = "Unavailable" };
+    protected override Task OnInitializedAsync() => AppState.Can(ModuleKeys.Clients, AccessLevel.Read) && AppState.Can(ModuleKeys.JobGroups, AccessLevel.Read) ? LoadClientsAsync(1) : Task.CompletedTask;
+    private async Task LoadClientsAsync(int page)
+    {
+        var generation = ++_selectionGeneration;
+        _loading = true; _error = null;
+        try
+        {
+            var result = await Api.GetAsync<PagedResult<ClientDto>>($"/api/clients?page={page}&pageSize=100");
+            if (generation != _selectionGeneration) return;
+            if (result.IsSuccess && result.Data is not null) { _clients = result.Data.Items.ToList(); _page = page; _hasNext = page < result.Data.TotalPages; _client = Guid.Empty; _group = Guid.Empty; _groups = []; }
+            else _error = result.Error ?? TransportError();
+        }
+        catch (Exception) { if (generation == _selectionGeneration) _error = TransportError(); }
+        finally { if (generation == _selectionGeneration) _loading = false; }
+    }
+    private async Task SelectClientAsync(ChangeEventArgs args)
+    {
+        var generation = ++_selectionGeneration;
+        _client = Guid.TryParse(args.Value?.ToString(), out var id) ? id : Guid.Empty; _group = Guid.Empty; _groups = [];
+        if (_client == Guid.Empty) { _loading = false; return; }
+        _loading = true; _error = null;
+        try
+        {
+            var result = await Api.GetAsync<List<JobGroupDto>>($"/api/job-groups?clientId={_client}");
+            if (generation != _selectionGeneration) return;
+            if (result.IsSuccess && result.Data is not null) _groups = result.Data;
+            else _error = result.Error ?? TransportError();
+        }
+        catch (Exception) { if (generation == _selectionGeneration) _error = TransportError(); }
+        finally { if (generation == _selectionGeneration) _loading = false; }
+    }
+    private Task SubmitAsync() => OnSubmit.InvokeAsync($"Please prepare a job draft for review. Job group ID: {_group}; name: {_name}; time zone: {_zone}; currency: {_currency}; PO number: {_po}; description: {_description}.");
+}
